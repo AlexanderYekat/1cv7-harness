@@ -23,12 +23,12 @@ harness77 fixture-render --kind services --output .local/services110
 `run.py` воспроизводит проверку задачи на квалифицированном Windows / 1С
 7.70.027 / DBF-стенде. Передайте профиль работающего примера 104 и его stand
 с `runtime = "forms"` и `copy_path`. Используйте Python с установленным
-`harness77` 0.16.0. Пример для локальных артефактов квалификации:
+`harness77` 0.18.0. Для сохранённого локального стенда подойдут такие пути.
 
 ```powershell
-$qualification = 'C:/MyProjects/h77-112-qualify'
-& "$qualification/venv/Scripts/python.exe" -I -B examples/services-fixture/run.py `
-  --project "$qualification/services-project/project.toml" --stand "$qualification/stand.toml" `
+$qualification = '.local/stand-qualified'
+python -I -B examples/services-fixture/run.py `
+  --project "$qualification/projects/services/project.toml" --stand "$qualification/stand.toml" `
   --output .artifacts/s112-services-replay
 ```
 

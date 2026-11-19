@@ -22,13 +22,14 @@ fixture и читает сохранённые значения после за�
 
 `run.py` воспроизводит цикл нативной проверки. Передайте профиль рабочего
 прямого сценария счёта-фактуры и профиль стенда с `runtime = "forms"` и
-`copy_path`. Запустите из окружения с установленным harness77 0.16.0.
+`copy_path`. Запустите из окружения с установленным `harness77` 0.18.0.
+Для сохранённого локального стенда подойдут такие пути.
 
 ```powershell
-$qualification = 'C:/MyProjects/h77-112-qualify'
-& "$qualification/venv/Scripts/python.exe" -I -B examples/invoice-fixture/run.py `
-  --project "$qualification/invoice-project/project.toml" --stand "$qualification/stand.toml" `
-  --recipe "$qualification/invoice.toml" --output .artifacts/s112-invoice-replay
+$qualification = '.local/stand-qualified'
+python -I -B examples/invoice-fixture/run.py `
+  --project "$qualification/projects/invoice/project.toml" --stand "$qualification/stand.toml" `
+  --recipe "$qualification/projects/invoice/fixture-recipe.toml" --output .artifacts/s112-invoice-replay
 ```
 
 В проверке один и тот же `expected.json` используется на всех трёх фазах.
