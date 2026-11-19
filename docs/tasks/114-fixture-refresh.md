@@ -2,10 +2,11 @@
 
 Задача принята владельцем 19 ноября 2026 года.
 
-В локальном 0.18.0 `fixture-refresh` обновляет управляемую пару файлов в
+В опубликованном 0.18.0 `fixture-refresh` обновляет управляемую пару файлов в
 существующем проекте, созданном через `project-init --fixture-kind` в 0.17.0
 или новее. Сохранённый `fixture-recipe.toml` нужен для сравнения. Для правки
 сделайте его отдельную копию и передайте её команде.
+[Проверка скачанного wheel](114-release-0180-acceptance.md).
 
 ```powershell
 Copy-Item -LiteralPath ./project/fixture-recipe.toml -Destination ./next.toml

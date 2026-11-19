@@ -2,6 +2,11 @@
 
 Инструментарий для воспроизводимой разработки и проверки кода **1С 7.7**.
 
+[Релиз 0.18.0](https://github.com/AlexanderYekat/1cv7-harness/releases/tag/v0.18.0)
+добавляет `fixture-refresh` для обновления fixture и reader из TOML.
+При ручных правках команда указывает конфликтующие `.1s` и сохраняет файлы.
+[Проверка скачанного wheel](docs/tasks/114-release-0180-acceptance.md).
+
 [Релиз 0.17.0](https://github.com/AlexanderYekat/1cv7-harness/releases/tag/v0.17.0)
 подключает TOML-рецепт к `project-init`. Оба проекта из скачанного wheel
 прошли нативный запуск без правки профилей. [Проверка выпуска](docs/tasks/113-release-0170-acceptance.md).
