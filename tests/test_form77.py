@@ -153,7 +153,7 @@ class ChangeTests(unittest.TestCase):
             "перестановка": change(lambda d: d["controls"].reverse()),
             "смена ID": change(control(0, id=4999)),
             "ID/класса": change(control(2, **{"class": "1CEDIT"})),
-            "класса PICTURE не поддерживается": change(new(**{"class": "PICTURE"})),
+            "класса UNKNOWN не поддерживается": change(new(**{"class": "UNKNOWN"})),
             "только следующий по порядку 4155, получено 4152": change(new(id=4152)),
             "получено 5000": change(new(id=5000)),
             "не идут подряд": change(new(), text=DIALOG.replace('"4153"', '"4999"', 1)),
@@ -448,6 +448,38 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(old["Container.Contents"], new["Container.Contents"])
         self.assertEqual(old[ert.MODULE_STREAM], new[ert.MODULE_STREAM])
         self.assertEqual(first["form"]["changes"], [{"control": 4155, "added": "BUTTON"}])
+
+    def test_picture_uses_its_templates_gallery(self):
+        from test_lint77_context import make_cfb
+        first, second = 0x1f000001, 0x1f000002
+        self.template.write_bytes(make_cfb({
+            ert.MODULE_STREAM: ert.compress_module(MODULE.encode("cp1251")), ert.DIALOG_STREAM: ert.encode_dialog(DIALOG),
+            "Picture/__Picture.1f000001": b"first bitmap", "Picture/__Picture.1f000002": b"second bitmap",
+            "Other/__Picture.1f000003": b"outside the gallery"}))
+        report = form77.extract(self.template, self.root / "extracted.json")
+        self.assertEqual(report["picture_ids"], [first, second])
+        picture = {"class": "PICTURE", "x": 20, "y": 20, "width": 30, "height": 30, "picture_id": first}
+        form = self.description(lambda d: d["controls"].append(picture))
+        output = self.root / "picture.ert"
+        build(self.template, self.source, output, form=form)
+        self.assertEqual(streams(output)["__Picture.1f000001"], b"first bitmap")
+        text = ert.extract_dialog(output)
+        self.assertEqual(records(text)[-1][40], str(first))
+        description = form77.describe(text)
+        self.assertEqual(description["controls"][-1]["picture_id"], first)
+        # A description extracted before picture_id was introduced preserves the resource.
+        del description["controls"][-1]["picture_id"]
+        self.assertEqual(form77.apply(text, description, MODULE), (text, []))
+        for number in (second, 0):
+            description["controls"][-1]["picture_id"] = number
+            changed, changes = form77.apply(text, description, MODULE, picture_ids={first, second})
+            self.assertEqual(records(changed)[-1][40], str(number))
+            self.assertEqual(changes, [{"control": 4155, "property": "picture_id", "from": first, "to": number}])
+        picture["picture_id"] = 0x1f000003
+        missing = self.root / "missing.ert"
+        with self.assertRaisesRegex(ert.ErtError, "отсутствует в галерее"):
+            build(self.template, self.source, missing, form=self.description(lambda d: d["controls"].append(picture)))
+        self.assertFalse(missing.exists())
 
     def test_tabs_add_a_layer_and_preserve_the_open_handler(self):
         def edit(description):

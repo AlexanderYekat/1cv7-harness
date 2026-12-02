@@ -71,6 +71,7 @@ USE = ("element", "group")
 # Fields of a catalog's record (task 023): 4 — the number of its owner catalog, 0 without one;
 # 11 — how it is edited, by the element forms of base-for-test and Торговля+Склад 9.2.
 CATALOG_OWNER, CATALOG_EDIT = 4, 11
+CATALOG_LEVELS = 12
 CATALOG_EDITS = {"0": "list", "1": "dialog", "2": "both"}
 
 
@@ -269,6 +270,19 @@ class Metadata:
                         return cls, record[1], form[1] if len(form) > 1 and isinstance(form[1], str) else None
         return None
 
+    def _catalog_record(self, kind):
+        for record in (self._section("SbCnts") or [None])[1:]:
+            if isinstance(record, list) and len(record) > CATALOG_OWNER and isinstance(record[1], str) \
+                    and record[1].casefold() == kind.casefold():
+                return record
+        raise ErtError(f"Метаданные: нет справочника {kind!r}")
+
+    def catalog_levels(self, kind):
+        """Number of hierarchy levels, or zero for an older record without this field."""
+        record = self._catalog_record(kind)
+        levels = record[CATALOG_LEVELS] if len(record) > CATALOG_LEVELS else None
+        return int(levels) if isinstance(levels, str) and NUMBER.fullmatch(levels) else 0
+
     def catalog(self, kind):
         """{"owner": name or None, "edit": "list" | "dialog" | "both" | None} of catalog ``kind`` (task 023).
 
@@ -278,17 +292,14 @@ class Metadata:
         1C opens no element form of two with 0 (task 023, e-attribute and e-in-list). Refuses an
         unknown catalog or owner.
         """
-        for record in (self._section("SbCnts") or [None])[1:]:
-            if not (isinstance(record, list) and len(record) > CATALOG_OWNER and isinstance(record[1], str)
-                    and record[1].casefold() == kind.casefold()):
-                continue
-            owner = record[CATALOG_OWNER]
-            if owner != "0" and (not (isinstance(owner, str) and NUMBER.match(owner))
-                                 or ("B", int(owner)) not in self.names):
-                raise ErtError(f"Метаданные: у справочника {record[1]!r} неизвестный владелец {owner!r}")
-            edit = record[CATALOG_EDIT] if len(record) > CATALOG_EDIT and isinstance(record[CATALOG_EDIT], str) else None
-            return {"owner": None if owner == "0" else self.names["B", int(owner)], "edit": CATALOG_EDITS.get(edit)}
-        raise ErtError(f"Метаданные: нет справочника {kind!r}")
+        record = self._catalog_record(kind)
+        owner = record[CATALOG_OWNER]
+        if owner != "0" and (not (isinstance(owner, str) and NUMBER.match(owner))
+                             or ("B", int(owner)) not in self.names):
+            raise ErtError(f"Метаданные: у справочника {record[1]!r} неизвестный владелец {owner!r}")
+        edit = record[CATALOG_EDIT] if len(record) > CATALOG_EDIT else None
+        return {"owner": None if owner == "0" else self.names["B", int(owner)],
+                "edit": CATALOG_EDITS.get(edit) if isinstance(edit, str) else None}
 
     def number(self, code, kind):
         """The number of a kind by its name, as 1C finds it (letter case aside), or None."""

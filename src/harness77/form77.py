@@ -38,6 +38,7 @@ SCHEMA_VERSIONS = (1, 2, 3)
 # Field numbers (from zero) of a Controls record and of the Frame record.
 CAPTION, CLASS, X, Y, WIDTH, HEIGHT, ID, FORMULA, IDENTIFIER, LAYER = 0, 1, 3, 4, 5, 6, 9, 11, 12, 41
 TYPE, LENGTH, PRECISION, OBJECT = 14, 15, 16, 17
+PICTURE_ID = 40
 FRAME_WIDTH, FRAME_HEIGHT, FRAME_CAPTION, FRAME_LAYERS = 14, 15, 16, 28
 GEOMETRY = (("x", X), ("y", Y), ("width", WIDTH), ("height", HEIGHT))
 CONTROL_KEYS = ("id", "class", "caption", "x", "y", "width", "height", "formula", "identifier", "layer", "type")
@@ -52,15 +53,16 @@ KINDS = {"S": "string", "N": "number", "D": "date", "U": "undefined"}
 REFERENCE = "reference"
 FIRST_ID = 4152
 GROUP = "1CGROUPBOX"
+TREE = "SysTreeView32"
 # The client area of a form in form units, measured natively in task 008 (F0):
 # the window caption takes the top 15 units, the borders 4 at the left and 3 at
 # the right and bottom; 8730 of 8741 corpus controls start at y >= 15.
 CLIENT_LEFT, CLIENT_TOP, CLIENT_MARGIN = 4, 15, 3
 
 
-def _default(kind, style, code="U", flags="0", font=("0",) * 12):
+def _default(kind, style, code="U", flags="0", font=("0",) * 12, field13="-1"):
     """A record of the corpus layout; None marks the fields the description sets."""
-    return ([None, kind, style, None, None, None, None, "0", "0", None, "", None, None, "-1", code,
+    return ([None, kind, style, None, None, None, None, "0", "0", None, "", None, None, field13, code,
              "0", "0", "0", "0", flags, "", "", "", "0", "-11", *font, "MS Sans Serif", "-1", "-1", "0",
              None, '{"0","0"}'])
 
@@ -87,6 +89,8 @@ DEFAULTS = {
     ("LISTBOX", None): _default("LISTBOX", "1352663297"),
     ("TABLE", None): _default("TABLE", "1352663040", flags="16777216"),
     ("RADIO", "number"): _default("RADIO", "1342177289", "N"),
+    ("PICTURE", None): _default("PICTURE", "1342210059", flags="256", field13="0"),
+    (TREE, None): _default(TREE, "1352663047", field13="0"),
 }
 # The most frequent BMASKED record of each reference code differs from the number
 # field in the flags only (task 012): B 45 of 114, O 9 of 20, E 1 of 1, T 4 of 6,
@@ -106,6 +110,8 @@ NEW_CLASSES = {
     "LISTBOX": {"required": ("identifier",), "kinds": ("undefined",), "formula": False},
     "TABLE": {"required": ("identifier",), "kinds": ("undefined",), "formula": False},
     "RADIO": {"required": ("caption",), "kinds": ("number",), "formula": False},
+    "PICTURE": {"required": (), "kinds": (), "formula": None},
+    TREE: {"required": (), "kinds": (), "formula": None},
 }
 FORMULAS = {kind: rules["formula"] for kind, rules in NEW_CLASSES.items() if rules["formula"] is not None}
 DEFAULT_TYPES = {"CHECKBOX": {"kind": "number", "length": 1}, "RADIO": {"kind": "number", "length": 3}}
@@ -145,6 +151,7 @@ class FormContext:
     exports: frozenset = frozenset()
     form: str | None = None
     elsewhere: dict = field(default_factory=dict)
+    catalog_tree: bool = False
 
     @classmethod
     def of(cls, owner, metadata, exports=frozenset(), form=None):
@@ -154,6 +161,8 @@ class FormContext:
         """
         if owner is None or owner[0] not in BUILTIN:
             return cls(exports=frozenset(exports))
+        if owner[0] == "Справочник" and (form or "").startswith("ФормаСписка."):
+            return cls(exports=frozenset(exports), catalog_tree=metadata.catalog_levels(owner[1]) > 1)
         found = metadata.attributes(*owner) or {}
         use = CATALOG_FORMS.get(form) if owner[0] == "Справочник" else None
         shown = {key: a for key, a in found.items() if a.part != TABLE_FIELDS}
@@ -241,6 +250,8 @@ def _control(record, version=SCHEMA_VERSION, metadata=None):
     for key, index in GEOMETRY:
         item[key] = _int(record[index], where)
     item.update(formula=record[FORMULA], identifier=record[IDENTIFIER], layer=record[LAYER])
+    if version >= 3 and record[CLASS] == "PICTURE":
+        item["picture_id"] = _int(record[PICTURE_ID], where)
     data_type = _type(record, where, version, metadata)
     if data_type:
         item["type"] = data_type
@@ -338,11 +349,13 @@ def loads(data):
         allowed = CONTROL_KEYS if version >= 2 else CONTROL_KEYS_V1
         if version >= 3 and isinstance(item, dict) and item.get("class") == "RADIO":
             allowed = (*allowed, "options")
+        if version >= 3 and isinstance(item, dict) and item.get("class") == "PICTURE":
+            allowed = (*allowed, "picture_id")
         _keys(item, allowed, ("class",), where)
         if "options" in item and (not isinstance(item["options"], list) or not item["options"]
                                   or not all(isinstance(s, str) and s.strip() for s in item["options"])):
             raise ErtError(f"{where}.options: нужен непустой список подписей")
-        _typed(item, where, id=int, x=int, y=int, width=int, height=int, type=dict,
+        _typed(item, where, id=int, x=int, y=int, width=int, height=int, type=dict, picture_id=int,
                **{key: str for key in ("class", "caption", "formula", "identifier", "layer")})
         if "type" in item:
             _loads_type(item["type"], where + ".type", version)
@@ -742,12 +755,26 @@ def _expand_radios(items, existing):
     return expanded
 
 
-def apply(text, description, module_text=None, metadata=None, template=None, context=None):
+def gallery_picture_ids(compound):
+    """IDs of image streams in the template's Picture storage (field 40 is decimal)."""
+    from .lint77 import cfb_paths
+    paths = cfb_paths(compound)
+    return {int(match[1], 16) for entry in compound.directory_entries if entry.object_type == 2 and entry.size
+            if (match := re.fullmatch(r"Picture/__Picture\.([0-9a-f]{8})", paths.get(entry.entry_id, ""), re.I))}
+
+
+def _picture_id(value, available, where):
+    if type(value) is not int or (value != 0 and value not in available):
+        raise ErtError(f"{where}: picture_id {value!r} отсутствует в галерее шаблона")
+    return str(value)
+
+
+def apply(text, description, module_text=None, metadata=None, template=None, context=None, *, picture_ids=()):
     """New dialog text from the template text and a description; returns (text, changes)."""
-    return tuple(rebuild(text, description, module_text, metadata, template, context)[:2])
+    return tuple(rebuild(text, description, module_text, metadata, template, context, picture_ids=picture_ids)[:2])
 
 
-def rebuild(text, description, module_text=None, metadata=None, template=None, context=None):
+def rebuild(text, description, module_text=None, metadata=None, template=None, context=None, *, picture_ids=()):
     """The dialog of a description over the template text, as Rebuilt.
 
     metadata (metadata77.Metadata of the target base) is checked by the names of
@@ -794,6 +821,10 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
             raise ErtError(f"{where}: изменение типа данных существующего элемента не поддерживается "
                            f"(в шаблоне {_shown(old.get('type'), changes)}, "
                            f"в описании {_shown(item.get('type'), changes)})")
+        if "picture_id" in item and item["picture_id"] != old.get("picture_id"):
+            record[PICTURE_ID] = _picture_id(item["picture_id"], picture_ids, where)
+            changes.items.append({"control": old["id"], "property": "picture_id",
+                                  "from": old["picture_id"], "to": item["picture_id"]})
         moved = False
         for key in CONTROL_KEYS_V1[2:]:
             if item[key] == old[key]:
@@ -846,6 +877,15 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
             record = list(DEFAULTS[kind, type_key])
         if kind == "RADIO" and item["identifier"]:
             record[2] = "1342308361"  # BS_AUTORADIOBUTTON | WS_GROUP in the native template.
+        if kind == "PICTURE":
+            record[PICTURE_ID] = _picture_id(item.get("picture_id", 0), picture_ids, where)
+        if kind == TREE:
+            if not (context and context.catalog_tree and _browser(tree)):
+                raise ErtError(f"{where}: дерево групп требует форму списка многоуровневого справочника")
+            if any(row[CLASS] == TREE for row in section[1:]):
+                raise ErtError(f"{where}: на форме уже есть дерево групп")
+            if item.get("identifier") or item.get("caption"):
+                raise ErtError(f"{where}: дерево групп не имеет идентификатора и подписи")
         record[CAPTION] = _caption(item.get("caption", ""), where)
         for key, index in GEOMETRY:
             record[index] = str(item[key])
@@ -1012,7 +1052,7 @@ def extract(input_path, output, metadata=None):
               "scope": "ert_form_extract", "input": {"path": str(input_path), "sha256": sha256(raw)},
               "output": {**result, "encoding": "utf-8"},
               "template_dialog_sha256": description["template_dialog_sha256"],
-              "controls": len(description["controls"]),
+              "controls": len(description["controls"]), "picture_ids": sorted(gallery_picture_ids(compound)),
               "names_from": "ert" if own else None,
               "references_by_number": by_number(description), "kinds": fields,
               "inputs_unchanged": True, "platform_checked": False}

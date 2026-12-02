@@ -181,13 +181,14 @@ def build(template, source, output, *, encoding="auto", legacy_normalize=False, 
 
 def _form(compound, form_data, module_text, metadata=None):
     """The form's streams, the form part of the report and the resulting module text."""
-    from .form77 import dialog_entry, dialog_payload, loads, rebuild
+    from .form77 import dialog_entry, dialog_payload, gallery_picture_ids, loads, rebuild
     from .metadata77 import STREAM, Metadata
     entry = dialog_entry(compound)
     old_payload = compound.read_stream(entry)
     old_text = decode_dialog(old_payload)
     template = Metadata.of_ert(compound)
-    result = rebuild(old_text, loads(form_data), module_text, metadata, template)
+    result = rebuild(old_text, loads(form_data), module_text, metadata, template,
+                     picture_ids=gallery_picture_ids(compound))
     payload = dialog_payload(result.text, old_payload)
     if decode_dialog(payload) != result.text:
         raise ErtError("Диалог формы не читается обратно")

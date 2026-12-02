@@ -302,13 +302,13 @@ def used(number, name, element, group):
     return "{" + ",".join(f'"{x}"' for x in fields) + "}"
 
 
-def catalog_md(edit="1"):
+def catalog_md(edit="1", levels="3"):
     """The configuration of forms_md with the use of Контрагенты's attributes, the way it is edited (field 11
     of its record) and a group form; Контрагенты's list form and Банк's journal form have a list (task 023)."""
     from test_lint77_attributes import record
     text = TEXT.replace(record(66, "ИНН", size=17),
                         used(66, "ИНН", True, False) + ",\r\n" + used(9071, "Группа77", False, True)).replace(
-        '{"133","Контрагенты","","","0",', '{"133","Контрагенты","","","0","8","1","1","2","30","1","' + edit + '",')
+        '{"133","Контрагенты","","","0",', f'{{"133","Контрагенты","","","0","8","1","1","2","30","1","{edit}","{levels}",')
     dialogs = {DOCUMENT: DOCUMENT_TEXT, ELEMENT: DIALOG, PROCESSING: DIALOG, GROUP: DIALOG,
                LIST: with_table(DIALOG), JOURNAL: with_table(DIALOG)}
     modules = dict(MODULES, **{"SubFolder/SubFolder_Number133/WorkBook": "// группа\r\n"})
@@ -341,6 +341,24 @@ class CatalogFormTests(unittest.TestCase):
         attributes = Metadata(self.md.read_bytes()).attributes("Справочник", "Контрагенты")
         self.assertEqual((attributes["инн"].use, attributes["группа77"].use, attributes["основнойдоговор"].use),
                          (("element",), ("group",), None))
+
+    def test_group_tree_belongs_to_a_hierarchical_catalog_list(self):
+        list_form = "Справочник/Контрагенты/ФормаСписка.ФормаСписка.json"
+        tree = added(**{"class": "SysTreeView32"})
+        report = self.build(list_form, tree)
+        self.assertEqual(report["changed_forms"][0]["changes"][0], {"control": 4155, "added": "SysTreeView32"})
+        text = ert.decode_dialog(streams_of((self.root / "out1.MD").read_bytes())[LIST])
+        control = form77.describe(text)["controls"][-1]
+        self.assertEqual((control["class"], control["identifier"], control["id"]), ("SysTreeView32", "", 4155))
+        self.assertEqual(form77.apply(text, form77.describe(text)), (text, []))
+        with self.assertRaisesRegex(ert.ErtError, "уже есть дерево"):
+            self.build(list_form, tree, tree)
+        for file in (DOCUMENT_FORM, ELEMENT_FORM, "Журнал/Банк/ФормаСписка.ФормаСписка.json"):
+            with self.subTest(file=file), self.assertRaisesRegex(ert.ErtError, "форму списка многоуровневого"):
+                self.build(file, tree)
+        self.md.write_bytes(catalog_md(levels="1"))
+        with self.assertRaisesRegex(ert.ErtError, "форму списка многоуровневого"):
+            self.build(list_form, tree)
 
     def test_an_element_form_shows_attributes_for_elements_and_a_group_form_for_groups(self):
         field = lambda name: added(**{"class": "1CEDIT", "identifier": name, "type": {"kind": "string", "length": 10}})

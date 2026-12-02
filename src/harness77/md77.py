@@ -36,6 +36,7 @@ import tempfile
 from .artifacts import _decode, _destination, _input, _publish, _unchanged, sha256
 from .ert_module import (CompoundFile, DIALOG_STREAM, ErtError, MODULE_STREAM, compress_module, decode_dialog,
                          decompress_module, normalize_newlines)
+from .form77 import gallery_picture_ids
 from .lint77 import cfb_paths
 from .metadata77 import Metadata
 
@@ -53,8 +54,8 @@ PATH = re.compile(r"(\w+)/(\w+?)_Number(\d+)(/WorkBook)?/" + MODULE_STREAM + r"\
 FORMS = {"Document": "Форма", "Subconto": "ФормаЭлемента", "SubFolder": "ФормаГруппы",
          "SubList": "ФормаСписка", "Journal": "ФормаСписка", "Report": "Форма", "CalcVar": "Форма"}
 LISTS = ("SubList", "Journal")
-# Folders of the forms of an object, whose fields may be its attributes' (task 022).
-OBJECT_FORMS = ("Document", "Subconto", "SubFolder")
+# Catalog lists need the owner's hierarchy depth. Element, group and document forms bind object fields.
+OBJECT_FORMS = ("Document", "Subconto", "SubFolder", "SubList")
 IDENTIFIER = re.compile(r"[^\W\d]\w*\Z")
 
 
@@ -81,7 +82,7 @@ class Form:
     entry_id: int
     object: str | None   # as Module.object
     module: str | None   # as Module.module
-    owner: tuple | None  # (class, name) of a document's or catalog's own form, whose fields may be attributes
+    owner: tuple | None  # (class, name) of the document or catalog that owns the form
     payload: bytes       # the stream as stored
     text: str            # the dialog text
 
@@ -185,7 +186,7 @@ def extract(md, output):
     from .form77 import dumps, loads
     md, data = _input(md)
     output = _destination(output)
-    _, metadata, modules, forms = _open(data, md)
+    compound, metadata, modules, forms = _open(data, md)
     # A dialog a description would not rebuild losslessly gets none: its form stays the template's.
     found = [(form, *_describe(form, metadata)) for form in forms]
     descriptions = [(form, description) for form, description, _ in found if description is not None]
@@ -222,7 +223,8 @@ def extract(md, output):
             "scope": "md_module_extract", "input": {"path": str(md), **metadata.public()},
             "output": {"path": str(output), "modules": len(modules), "forms": len(descriptions), "encoding": "utf-8",
                        "index": INDEX, "index_sha256": sha256((output / INDEX).read_bytes())},
-            "forms_not_described": undescribed, "inputs_unchanged": True, "platform_checked": False}
+            "forms_not_described": undescribed, "picture_ids": sorted(gallery_picture_ids(compound)),
+            "inputs_unchanged": True, "platform_checked": False}
 
 
 def _index(folder):
@@ -310,7 +312,7 @@ def exports(text):
     return frozenset(key for key, symbol in parsed.symbols.items() if symbol.exported and not symbol.forward)
 
 
-def _form_change(form, relative, raw, metadata, module_text, global_exports):
+def _form_change(form, relative, raw, metadata, module_text, global_exports, picture_ids):
     """The rebuilt form and its optional changed Dialog Stream."""
     from .form77 import FormContext, describe, dialog_payload, loads, rebuild
     try:
@@ -319,7 +321,7 @@ def _form_change(form, relative, raw, metadata, module_text, global_exports):
             return None
         # The configuration names and numbers the kinds of its own forms: it is both the target and the copy.
         result = rebuild(form.text, description, module_text, metadata, metadata,
-                         FormContext.of(form.owner, metadata, global_exports(), form.module))
+                         FormContext.of(form.owner, metadata, global_exports(), form.module), picture_ids=picture_ids)
         if result.text == form.text and result.module_text == module_text:
             return None
         if result.text == form.text:
@@ -376,9 +378,10 @@ def build(template, modules, output):
         return memo["exports"]
 
     form_changes = []
+    picture_ids = gallery_picture_ids(compound) if described else ()
     for form, relative, raw in described:
         source = final.get(form.module_file)
-        changed = _form_change(form, relative, raw, metadata, source, global_exports)
+        changed = _form_change(form, relative, raw, metadata, source, global_exports, picture_ids)
         if changed is not None:
             result, payload = changed
             form_changes.append((form, result, payload))
