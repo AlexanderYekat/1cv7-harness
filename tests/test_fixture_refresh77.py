@@ -45,10 +45,13 @@ class FixtureRefreshTests(unittest.TestCase):
     def bytes_by_name(self):
         return {p.name: p.read_bytes() for p in self.directory.iterdir() if p.is_file()}
 
-    def invoke(self):
+    def invoke(self, command='fixture-refresh'):
         out = StringIO()
+        args = [command, '--project', str(self.profile), '--format', 'json']
+        if command == 'fixture-refresh':
+            args.extend(['--recipe', str(self.external)])
         with redirect_stdout(out):
-            code = cli.main(['fixture-refresh', '--project', str(self.profile), '--recipe', str(self.external), '--format', 'json'])
+            code = cli.main(args)
         return code, json.loads(out.getvalue())
 
     def test_updates_both_generated_bodies_preserving_profile_and_expected_bytes(self):
@@ -108,6 +111,71 @@ class FixtureRefreshTests(unittest.TestCase):
         self.assertEqual((self.lock / 'old-fixture.1s').read_bytes(), self.baseline['fixture.1s'])
         with self.assertRaisesRegex(FixtureFileError, 'не завершено'):
             load_project(self.profile)
+        generated = self.bytes_by_name()
+        for name in ('fixture.1s', 'reader.1s'):
+            target = self.directory / name
+            target.write_bytes(generated[name] + b'\n// manual')
+        edited = self.bytes_by_name()
+        journal = {p.name: p.read_bytes() for p in self.lock.iterdir()}
+        code, report = self.invoke('fixture-recover')
+        self.assertEqual((code, report['status'], report['conflicts']), (2, 'blocked', list(refresh.FILES[:2])))
+        self.assertEqual(self.bytes_by_name(), edited)
+        self.assertEqual({p.name: p.read_bytes() for p in self.lock.iterdir()}, journal)
+        for name in ('fixture.1s', 'reader.1s'):
+            (self.directory / name).write_bytes(generated[name])
+        code, report = self.invoke('fixture-recover')
+        self.assertEqual((code, report['status'], report['changed']), (0, 'recovered', ['fixture.1s']))
+        self.assertEqual(self.bytes_by_name(), self.baseline)
+        self.assertFalse(self.lock.exists())
+        self.assertEqual(self.invoke('fixture-recover')[1]['status'], 'unchanged')
+
+    def test_recovers_a_legacy_lock_with_a_consumed_new_fixture(self):
+        self.lock.mkdir()
+        recipe = self.external.read_bytes()
+        updated = {**render('services', recipe), self.snapshot.name: recipe}
+        for name, payload in updated.items():
+            (self.lock / ('old-' + name)).write_bytes(self.baseline[name])
+            if name == 'fixture.1s':
+                (self.directory / name).write_bytes(payload)
+            else:
+                (self.lock / ('new-' + name)).write_bytes(payload)
+        self.assertEqual(self.invoke('fixture-recover')[1]['status'], 'recovered')
+        self.assertEqual(self.bytes_by_name(), self.baseline)
+        self.assertFalse(self.lock.exists())
+
+    def test_recovery_can_retry_after_replacing_the_recipe(self):
+        with patch.object(refresh, '_cleanup', side_effect=OSError('stopped at cleanup')):
+            self.assertEqual(self.invoke()[0], 2)
+        self.assertEqual(self.snapshot.read_bytes(), self.external.read_bytes())
+        replace = Path.replace
+
+        def interrupted(src, dst):
+            if src.name == 'restore-reader.1s':
+                raise OSError('could not restore reader')
+            return replace(src, dst)
+
+        with patch.object(Path, 'replace', interrupted):
+            self.assertEqual(self.invoke('fixture-recover')[1]['status'], 'blocked')
+        self.assertEqual(self.snapshot.read_bytes(), self.original)
+        self.assertTrue((self.lock / refresh.JOURNAL).is_file())
+        report = self.invoke('fixture-recover')[1]
+        self.assertEqual((report['status'], report['changed']), ('recovered', ['fixture.1s', 'reader.1s']))
+        self.assertEqual(self.bytes_by_name(), self.baseline)
+        self.assertFalse(self.lock.exists())
+
+    def test_recovery_rejects_journal_if_hash_does_not_match(self):
+        with patch.object(refresh, '_cleanup', side_effect=OSError('stopped at cleanup')):
+            self.assertEqual(self.invoke()[0], 2)
+        path = self.lock / refresh.JOURNAL
+        journal = json.loads(path.read_bytes())
+        journal['old_files']['fixture.1s']['sha256'] = '0' * 64
+        path.write_text(json.dumps(journal), encoding='utf-8')
+        current = self.bytes_by_name()
+        code, report = self.invoke('fixture-recover')
+        self.assertEqual((code, report['status']), (2, 'blocked'))
+        self.assertIn('контрольные суммы', report['reason'])
+        self.assertEqual(self.bytes_by_name(), current)
+        self.assertTrue(path.is_file())
 
     def test_loader_refuses_a_refresh_completed_between_two_fixture_reads(self):
         read = Path.read_bytes

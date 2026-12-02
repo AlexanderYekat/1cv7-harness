@@ -13,7 +13,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness77", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("command", choices=("lint", "impact", "compiler-protocol", "extract", "build", "run", "catalog",
-                                            "form-extract", "triage", "visual", "mcp", "md-extract", "md-build", "suite", "doctor", "stand-init", "project-init", "fixture-render", "fixture-refresh", "connect"))
+                                            "form-extract", "triage", "visual", "mcp", "md-extract", "md-build", "suite",
+                                            "doctor", "stand-init", "project-init", "fixture-render", "fixture-refresh",
+                                            "fixture-recover", "connect"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.command == "lint":
@@ -34,8 +36,9 @@ def main(argv=None):
         from .project_init77 import main as operation
     elif args.command == "fixture-render":
         from .fixture_render77 import main as operation
-    elif args.command == "fixture-refresh":
-        from .fixture_refresh77 import main as operation
+    elif args.command in ("fixture-refresh", "fixture-recover"):
+        from .fixture_refresh77 import main as fixture_update
+        return fixture_update(args.arguments, recovery=args.command == "fixture-recover")
     elif args.command == "connect":
         from .connect77 import main as operation
     elif args.command == "catalog":
