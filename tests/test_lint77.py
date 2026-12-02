@@ -212,13 +212,16 @@ class IOTests(unittest.TestCase):
     def test_cli_json_exit_codes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'test.1s'
-            for text, expected in [('Сообщить(1);', 0), ('Опечатка();', 0),
-                                   ('ОбработкаПрерыванияПользователя();', 1)]:
+            for text, expected, status in [('Сообщить(1);', 2, 'blocked'), ('Опечатка();', 2, 'blocked'),
+                                           ('ОбработкаПрерыванияПользователя();', 1, 'failed')]:
                 path.write_text(text, encoding='utf-8')
                 proc = subprocess.run([sys.executable, '-m', 'harness77', 'lint', str(path), '--format', 'json'],
                                       capture_output=True, encoding='utf-8')
                 self.assertEqual(proc.returncode, expected, proc.stderr)
-                self.assertEqual(json.loads(proc.stdout)['modules'], 1)
+                report = json.loads(proc.stdout)
+                self.assertEqual((report['modules'], report['status']), (1, status))
+                skipped, = report['skipped_checks']
+                self.assertEqual((skipped['rule'], Path(skipped['path']), skipped['module']), ('L7711', path, ''))
 
     def test_utf16_cli_json_not_polluted_by_encoding_note(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -226,7 +229,7 @@ class IOTests(unittest.TestCase):
             path.write_bytes('Сообщить(1);'.encode('utf-16'))
             proc = subprocess.run([sys.executable, '-m', 'harness77', 'lint', str(path), '--format', 'json'],
                                   capture_output=True, encoding='utf-8')
-            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 2)
             self.assertEqual(json.loads(proc.stdout)['errors'], 0)
 
     def test_globals_file_and_report_written_without_changing_input(self):
@@ -235,8 +238,9 @@ class IOTests(unittest.TestCase):
             source.write_text('глПомощник(1);', encoding='utf-8')
             context.write_text('Процедура глПомощник(А) Экспорт\nКонецПроцедуры', encoding='utf-8')
             self.assertEqual(lint77.main([str(source), '--globals', str(context), '--format', 'json',
-                                          '--output', str(output)]), 0)
-            self.assertEqual(json.loads(output.read_text(encoding='utf-8'))['errors'], 0)
+                                          '--output', str(output)]), 2)
+            report = json.loads(output.read_text(encoding='utf-8'))
+            self.assertEqual((report['errors'], report['status']), (0, 'blocked'))
             self.assertEqual(source.read_text(encoding='utf-8'), 'глПомощник(1);')
 
     def test_empty_directory_is_not_clean_analysis(self):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import contextlib
 from dataclasses import asdict, dataclass, field
 import json
@@ -18,8 +19,9 @@ from .catalog77 import load_packaged
 from .ert_module import (DIALOG_STREAM, CompoundFile, ErtError, decode_dialog, decode_source_bytes,
                          dialog_controls, parse_dialog)
 from .moxcel77 import area_names, form_table, worksheets
+from .report77 import BLOCKED, FAILED, PASSED, exit_code
 
-VERSION = '0.6.0'
+VERSION = '0.10.0'
 LIMITATIONS = [
     'Частичный разбор языка; отсутствие диагностик не означает успешную компиляцию 1С.',
     'Имена встроенных функций и методов — из каталога платформы 7.70.027; неизвестные вызовы '
@@ -119,6 +121,26 @@ NAME_STRING = re.compile(r'"([A-Za-zА-Яа-яЁё_][0-9A-Za-zА-Яа-яЁё_]*)
 STATEMENT_END = {'конецесли', 'endif', 'иначе', 'else', 'иначеесли', 'elsif', 'elseif', 'конеццикла', 'enddo',
                  'конецпопытки', 'endtry', 'исключение', 'except', 'конецпроцедуры', 'endprocedure',
                  'конецфункции', 'endfunction'}
+IF = {'если', 'if'}
+ELSIF = {'иначеесли', 'elsif', 'elseif'}
+ELSE = {'иначе', 'else'}
+THEN = {'тогда', 'then'}
+WHILE = {'пока', 'while'}
+DO = {'цикл', 'do'}
+CONDITIONAL = IF | ELSIF | WHILE
+CONNECTIVES = {'и', 'and', 'или', 'or'}
+LOGICAL_OPERATORS = CONNECTIVES | {'не', 'not'}
+CONDITION_BOUNDARIES = STATEMENT_START | STATEMENT_END | CONDITIONAL | DECL.keys() | {
+    'для', 'for', 'возврат', 'return', 'прервать', 'break', 'продолжить', 'continue',
+    'перейти', 'goto', 'перем', 'var',
+}
+RETURN = {'возврат', 'return'}
+STATEMENT_OPENERS = IF | WHILE | RETURN | {
+    'для', 'for', 'попытка', 'try', 'прервать', 'break', 'продолжить', 'continue', 'перейти', 'goto',
+}
+EXPRESSION_OPERATORS = {'+', '-', '*', '/', '=', '<', '>'}
+TYPE_NAME = {'типзначениястр', 'valuetypestr'}
+CHANGE_CASE = {'врег', 'нрег', 'upper', 'lower'}
 
 
 @dataclass
@@ -130,6 +152,17 @@ class Diagnostic:
     rule: str
     severity: str
     message: str
+
+
+@dataclass(frozen=True, order=True)
+class AttributeSite:
+    """A source position resolved by the L7714 type and scope checks."""
+    path: str
+    module: str
+    line: int
+    column: int
+    procedure: str | None
+    expression: str
 
 
 @dataclass
@@ -179,6 +212,7 @@ class Parsed:
     symbols: dict[str, Symbol] = field(default_factory=dict)
     declarations: dict[int, tuple[int, Symbol]] = field(default_factory=dict)
     header_tokens: set[int] = field(default_factory=set)
+    recovered_statement_starts: set[int] = field(default_factory=set)
     # Findings of L7712-L7714 left out under a Метаданные check; attributes L7714 compared (task 019).
     guarded: int = 0
     attributes_checked: int = 0
@@ -187,6 +221,10 @@ class Parsed:
     def report(self, token, rule, message, severity='error'):
         self.diagnostics.append(Diagnostic(self.source.path, self.source.module,
                                            token.line, token.column, rule, severity, message))
+
+    def starts_statement(self, index: int, previous: Token | None) -> bool:
+        return (index in self.recovered_statement_starts or previous is None
+                or previous.text in (';', ':') or previous.kind == 'id' and previous.key in STATEMENT_START)
 
     def is_guarded(self, index, keys):
         """Whether the token is inside an Если whose condition checks one of these names in Метаданные."""
@@ -308,6 +346,203 @@ def split_arguments(tokens: list[Token], start: int, end: int) -> list[list[Toke
     return parts
 
 
+@dataclass
+class _ComparisonLevel:
+    closing: str
+    joined: bool = False
+    operand_has_comparison: bool = False
+    comparisons: list[Token] = field(default_factory=list)
+
+
+def _ungrouped_comparisons(tokens: list[Token]) -> list[Token]:
+    """Find comparisons joined by И/ИЛИ at the same bracket level and in the same argument."""
+    levels = [_ComparisonLevel('')]
+    findings = []
+    previous = ''
+    for token in tokens:
+        level = levels[-1]
+        text = token.text
+        if text in ('(', '['):
+            levels.append(_ComparisonLevel(')' if text == '(' else ']'))
+        elif text in (')', ']', ','):
+            if text != ',' and text != level.closing:
+                return []  # L7702 handles an unmatched delimiter.
+            if level.joined:
+                findings.extend(level.comparisons)
+            if text == ',':
+                levels[-1] = _ComparisonLevel(level.closing)
+            else:
+                levels.pop()
+        elif token.kind == 'id' and previous != '.' and token.key in CONNECTIVES:
+            level.joined = True
+            level.operand_has_comparison = False
+        elif text in ('=', '<', '>') and not level.operand_has_comparison:
+            # The lexer emits two punctuation tokens for <=, >= and <>.
+            level.comparisons.append(token)
+            level.operand_has_comparison = True
+        previous = text
+    if len(levels) != 1:
+        return []
+    if levels[0].joined:
+        findings.extend(levels[0].comparisons)
+    return findings
+
+
+def _check_condition_headers(parsed: Parsed):
+    """L7715: delimiters of Если/ИначеЕсли; L7717: comparisons in compound conditions."""
+    tokens = parsed.tokens
+    head = None
+
+    def missing_then(index):
+        token = tokens[index]
+        parsed.report(token, 'L7715', f'После условия {token.text} ожидается Тогда (Then).')
+
+    for index, token in enumerate(tokens):
+        key = token.key if token.kind == 'id' and (not index or tokens[index-1].text != '.') else ''
+        if head is not None:
+            while_header = tokens[head].key in WHILE
+            if key in (DO if while_header else THEN):
+                condition = tokens[head + 1:index]
+                if not while_header and not any(
+                    part.kind in ('id', 'number', 'string', 'date')
+                    and (part.key not in LOGICAL_OPERATORS or (offset and condition[offset-1].text == '.'))
+                    for offset, part in enumerate(condition)
+                ):
+                    parsed.report(token, 'L7715', f'Перед {token.text} ожидается условие.')
+                else:
+                    for comparison in _ungrouped_comparisons(condition):
+                        parsed.report(comparison, 'L7717',
+                                      'Заключите сравнение в круглые скобки при соединении условий через И или ИЛИ.')
+                head = None
+                continue
+            # Line endings and comments do not terminate a condition.
+            if token.text == ';' or key in CONDITION_BOUNDARIES:
+                if not while_header:
+                    missing_then(head)
+                head = None
+
+        if index in parsed.header_tokens:
+            continue
+        if key in THEN:
+            parsed.report(token, 'L7715', f'{token.text} вне заголовка Если или ИначеЕсли.')
+        elif key in CONDITIONAL:
+            head = index
+
+    if head is not None and tokens[head].key not in WHILE:
+        missing_then(head)
+
+
+def _statement_head(parsed: Parsed, start: int) -> tuple[str | None, int]:
+    """Recognize assignment, return or call. The index starts the RHS or follows the call."""
+    tokens = parsed.tokens
+    token = tokens[start]
+    if token.kind != 'id':
+        return None, start
+    if token.key in RETURN:
+        return 'return', start + 1
+    if token.key in KEYWORDS:
+        return None, start
+
+    index = start + 1
+    called = False
+    while index < len(tokens):
+        part = tokens[index].text
+        if part == '.' and index + 1 < len(tokens) and tokens[index + 1].kind == 'id':
+            index += 2
+        elif part in ('[', '(') and index in parsed.pairs:
+            called |= part == '('
+            index = parsed.pairs[index] + 1
+        else:
+            break
+    if index < len(tokens) and tokens[index].text == '=':
+        return 'assignment', index + 1
+    if called:
+        return 'call', index
+    return None, start
+
+
+def _check_statement_expressions(parsed: Parsed):
+    """L7718/L7719: check expression tails and adjacent recognizable statements."""
+    tokens = parsed.tokens
+    unclosed_strings = {(d.line, d.column) for d in parsed.diagnostics if d.rule == 'L7701'}
+    kind, value_start = None, 0
+    at_start = True
+    index = 0
+
+    def member(at):
+        return at > 0 and tokens[at - 1].text == '.'
+
+    def check_tail(at):
+        last = tokens[at - 1]
+        if (last.text in EXPRESSION_OPERATORS
+                or last.key in LOGICAL_OPERATORS and not member(at - 1)):
+            parsed.report(last, 'L7718', f'После оператора {last.text} ожидается операнд.')
+
+    def finish(at):
+        if kind not in ('assignment', 'return'):
+            return
+        if kind == 'assignment' and at == value_start:
+            parsed.report(tokens[at - 1], 'L7718', 'После знака = ожидается выражение.')
+        elif at > value_start:
+            check_tail(at)
+
+    while index < len(tokens):
+        token = tokens[index]
+        if index in parsed.header_tokens:
+            kind, at_start = None, True
+            index += 1
+            continue
+        if token.kind == 'string' and (token.line, token.column) in unclosed_strings:
+            kind, at_start = None, True
+            index += 1
+            continue
+
+        key = token.key if token.kind == 'id' and not member(index) else ''
+        opens = key in STATEMENT_OPENERS
+        delimiter = token.text in (';', ':') or key in STATEMENT_START or key in STATEMENT_END
+        if kind is not None and key:
+            prev = tokens[index - 1]
+            ends_value = (prev.kind in ('number', 'string', 'date') or prev.text in (')', ']')
+                          or prev.kind == 'id' and (prev.key not in KEYWORDS or member(index - 1)))
+            complete = index == value_start if kind == 'call' else index > value_start and ends_value
+            if complete and (opens or _statement_head(parsed, index)[0] is not None):
+                lines = prev.text.split('\n')
+                column = (prev.column if len(lines) == 1 else 1) + len(lines[-1])
+                separator = Token('punct', ';', prev.line + len(lines) - 1, column)
+                parsed.report(separator, 'L7719', 'Между операторами пропущен символ «;».')
+                parsed.recovered_statement_starts.add(index)
+                kind, at_start = None, True
+            elif opens:
+                finish(index)
+                kind, at_start = None, True
+        if delimiter:
+            finish(index)
+            kind, at_start = None, key not in ELSIF
+        elif at_start:
+            kind, value_start = _statement_head(parsed, index)
+            at_start = False
+
+        if token.text in ('(', '['):
+            end = parsed.pairs.get(index)
+            if end is not None:
+                if kind == 'call' or (kind is not None and index >= value_start):
+                    for close in range(index + 1, end + 1):
+                        if tokens[close].text in (')', ']', ','):
+                            check_tail(close)
+                index = end + 1
+                continue
+            kind = None  # L7702 reports the unmatched bracket.
+        index += 1
+    finish(index)
+
+
+@dataclass
+class _Block:
+    kind: str
+    token: Token
+    seen_else: bool = False
+
+
 def parse(source: Source) -> Parsed:
     tokens, diagnostics = lex(source)
     result = Parsed(source, tokens, diagnostics)
@@ -374,37 +609,45 @@ def parse(source: Source) -> Parsed:
             if not symbol.forward:
                 if blocks:
                     result.report(token, 'L7703', 'Объявление процедуры/функции внутри незакрытого блока.')
-                blocks.append((symbol.kind, token))
+                blocks.append(_Block(symbol.kind, token))
             continue
         if i in result.header_tokens or token.kind != 'id' or (i and tokens[i-1].text == '.'):
             continue
         key = token.key
-        if key in ('если', 'if'):
-            blocks.append(('if', token))
-        elif key in ('цикл', 'do'):
-            blocks.append(('loop', token))
+        if key in IF:
+            blocks.append(_Block('if', token))
+        elif key in DO:
+            blocks.append(_Block('loop', token))
         elif key in ('попытка', 'try'):
-            blocks.append(('try', token))
+            blocks.append(_Block('try', token))
         elif key in CLOSE:
             expected = CLOSE[key]
-            if not blocks or blocks[-1][0] != expected:
+            if not blocks or blocks[-1].kind != expected:
                 result.report(token, 'L7703', f'{token.text}: нет соответствующего открытого блока.')
             else:
                 blocks.pop()
-        elif key in ('иначе', 'else', 'иначеесли', 'elsif', 'elseif'):
-            if not blocks or blocks[-1][0] != 'if':
+        elif key in ELSE or key in ELSIF:
+            if not blocks or blocks[-1].kind != 'if':
                 result.report(token, 'L7703', f'{token.text} вне блока Если.')
+            else:
+                block = blocks[-1]
+                if block.seen_else:
+                    result.report(token, 'L7716', f'Ветвь {token.text} после Иначе в том же блоке Если.')
+                if key in ELSE:
+                    block.seen_else = True
         elif key in ('исключение', 'except'):
-            if not blocks or blocks[-1][0] != 'try':
+            if not blocks or blocks[-1].kind != 'try':
                 result.report(token, 'L7703', f'{token.text} вне блока Попытка.')
         elif key in ('прервать', 'break', 'продолжить', 'continue'):
-            if not any(kind == 'loop' for kind, _ in blocks):
+            if not any(block.kind == 'loop' for block in blocks):
                 result.report(token, 'L7703', f'{token.text} вне цикла.')
         elif (key in ('новый', 'new') and i+1 < len(tokens)
               and tokens[i+1].kind == 'id' and tokens[i+1].key not in KEYWORDS):
             result.report(token, 'L7707', 'Оператор Новый относится к 8.x; в 7.7 используется СоздатьОбъект().')
-    for kind, token in blocks:
-        result.report(token, 'L7703', f'Не закрыт блок {token.text} ({kind}).')
+    for block in blocks:
+        result.report(block.token, 'L7703', f'Не закрыт блок {block.token.text} ({block.kind}).')
+    _check_condition_headers(result)
+    _check_statement_expressions(result)
     return result
 
 
@@ -561,7 +804,7 @@ def check_declarations(parsed: Parsed, catalog: Catalog, known: set[str], strict
             if token.kind != 'id' or (prev is not None and prev.text in ('.', '~')):
                 prev, i = token, i + 1
                 continue
-            begins = prev is None or prev.text in (';', ':') or (prev.kind == 'id' and prev.key in STATEMENT_START)
+            begins = parsed.starts_statement(i, prev)
             following = tokens[i+1] if i + 1 < len(tokens) else None
             if begins and following is not None and following.text == '=':
                 # Keywords too: "Не = 1;" and "Возврат = 1;" are rejected declarations in 7.7.
@@ -633,6 +876,187 @@ def scopes(parsed: Parsed) -> list[tuple[int, int, Symbol | None]]:
     if definitions:
         result.append((tail, len(tokens), None))
     return result
+
+
+def _ungroup(parsed, start, end):
+    tokens = parsed.tokens
+    while start < end and tokens[start].text == '(' and parsed.pairs.get(start) == end - 1:
+        start, end = start + 1, end - 1
+    return start, end
+
+
+def _value_list_comparison(parsed, start, end):
+    """Return the variable and the truth value which proves its current type."""
+    start, end = _ungroup(parsed, start, end)
+    tokens = parsed.tokens
+    negated = start < end and tokens[start].key in ('не', 'not')
+    if negated:
+        start, end = _ungroup(parsed, start + 1, end)
+    keys = [t.key for t in tokens[start:end]]
+    if len(keys) < 6:
+        return None, None
+    equal = '=' in keys
+    operator = ['='] if equal else ['<', '>']
+    split = next((i for i, key in enumerate(keys) if key == operator[0]), len(keys))
+    if keys[split:split + len(operator)] != operator:
+        return None, None
+    call, literal = keys[:split], keys[split + len(operator):]
+    if len(call) == 1:
+        call, literal = literal, call
+    if literal not in (['"списокзначений"'], ['"valuelist"']):
+        return None, None
+    if len(call) == 7 and call[0] in CHANGE_CASE and call[1] == '(' and call[-1] == ')':
+        call = call[2:-1]
+    if (len(call) == 4 and call[0] in TYPE_NAME
+            and call[1] == '(' and call[2].isidentifier() and call[3] == ')'):
+        return call[2], equal != negated
+    return None, None
+
+
+def _type_test_edges(parsed, start, end, on_true, on_false):
+    """Facts implied by a comparison, or by all conjuncts / all negated disjuncts."""
+    tokens = parsed.tokens
+    start, end = _ungroup(parsed, start, end)
+    parts, operators = [], set()
+    left = i = start
+    while i < end:
+        if tokens[i].key in CONNECTIVES and (i == start or tokens[i-1].text != '.'):
+            parts.append((left, i))
+            operators.add('and' if tokens[i].key in ('и', 'and') else 'or')
+            left = i + 1
+        i = parsed.pairs.get(i, i) + 1
+    parts.append((left, end))
+    safe = {True: set(), False: set()}
+    # Another call in a compound test could change an argument after checking its type.
+    pure = LOGICAL_OPERATORS | TYPE_NAME | CHANGE_CASE
+    may_mutate = operators and any(tokens[i].kind == 'id' and tokens[i+1].text == '('
+                                   and (tokens[i].key not in pure or (i > start and tokens[i-1].text == '.'))
+                                   for i in range(start, end - 1))
+    if len(operators) <= 1 and not may_mutate:
+        for left, right in parts:
+            name, proof = _value_list_comparison(parsed, left, right)
+            if name and (not operators or proof == ('and' in operators)):
+                safe[proof].add(name)
+    return [(on_true, safe[True]), (on_false, safe[False])]
+
+
+def _form_parameter_branches(parsed, begin, end):
+    """Token successors and any receiver types proven on those edges."""
+    tokens = parsed.tokens
+    edges, conditionals, loops, attempts = {}, [], [], []
+    for i in range(begin, end):
+        key = tokens[i].key
+        if i > begin and tokens[i-1].text == '.':
+            continue
+        if key in IF:
+            conditionals.append([i])
+        elif key in THEN | ELSIF | ELSE and conditionals:
+            conditionals[-1].append(i)
+        elif key in ('конецесли', 'endif') and conditionals:
+            markers = conditionals.pop() + [i]
+            for head, then, following in zip(markers, markers[1:], markers[2:]):
+                if tokens[head].key in IF | ELSIF and tokens[then].key in THEN:
+                    edges[then] = _type_test_edges(parsed, head + 1, then, then + 1, following + 1)
+                if tokens[then].key in ELSE | ELSIF:
+                    edges[then] = [(i + 1, None)]
+        elif key in WHILE | {'для', 'for'}:
+            loops.append((i, []))
+        elif key in DO | {'прервать', 'break', 'продолжить', 'continue'} and loops:
+            loops[-1][1].append(i)
+        elif key in ('конеццикла', 'enddo') and loops:
+            head, markers = loops.pop()
+            edges[i] = [(head, None)]
+            for at in markers:
+                if tokens[at].key in DO:
+                    edges[at] = _type_test_edges(parsed, head + 1, at, at + 1, i + 1)
+                else:
+                    target = head if tokens[at].key in ('продолжить', 'continue') else i + 1
+                    edges[at] = [(target, None)]
+        elif key in ('попытка', 'try'):
+            attempts.append([i])
+        elif key in ('исключение', 'except') and attempts:
+            attempts[-1].append(i)
+        elif key in ('конецпопытки', 'endtry') and attempts:
+            markers = attempts.pop()
+            if len(markers) == 2:
+                start, handler = markers
+                edges[handler] = [(i + 1, None)]
+                # A handler can see the input state or the effects of any completed call.
+                for at in range(start, handler):
+                    if at == start or tokens[at].text == ')':
+                        edges.setdefault(at, [(at + 1, None)]).append((handler + 1, None))
+    return edges
+
+
+def check_form_parameters(parsed: Parsed, own):
+    """L7720: a nonmodal OpenForm can replace its second argument with a form context."""
+    tokens = parsed.tokens
+    open_forms = {'открытьформу', 'openform'} - own
+    if not any(t.key in open_forms for t in tokens):
+        return
+    for begin, end, _ in scopes(parsed):
+        opened, reads, assignments, returns = {}, {}, {}, set()
+        for i in range(begin, end):
+            token = tokens[i]
+            if token.kind != 'id' or i in parsed.header_tokens or (i > begin and tokens[i-1].text == '.'):
+                continue
+            if i + 1 < end and token.key in open_forms and tokens[i+1].text == '(' and i+1 in parsed.pairs:
+                close = parsed.pairs[i+1]
+                args = split_arguments(tokens, i+2, close)
+                if len(args) >= 2 and len(args[1]) == 1 and args[1][0].kind == 'id':
+                    opened[close] = args[1][0].key
+            if (i + 3 < end and tokens[i+1].text == '.' and tokens[i+2].key in ('получить', 'get')
+                    and tokens[i+3].text == '('):
+                reads[i] = token.key
+            if not parsed.starts_statement(i, tokens[i-1] if i > begin else None):
+                continue
+            assigning = i + 1 < end and tokens[i+1].text == '=' and token.key not in KEYWORDS
+            if not assigning and token.key not in RETURN:
+                continue
+            rhs = i + (2 if assigning else 1)
+            stop = rhs
+            while (stop < end and tokens[stop].text != ';' and tokens[stop].key not in STATEMENT_END
+                   and stop not in parsed.recovered_statement_starts):
+                stop = parsed.pairs.get(stop, stop) + 1
+            if assigning and stop > rhs:
+                left, right = _ungroup(parsed, rhs, stop)
+                alias = tokens[left].key if right == left + 1 and tokens[left].kind == 'id' else None
+                assignments[stop - 1] = (token.key, alias)
+            elif token.key in RETURN:
+                returns.add(stop - 1)
+
+        if not opened or not reads:
+            continue
+        edges = _form_parameter_branches(parsed, begin, end)
+        # A join takes the union: a warning needs just one path from an open to this read.
+        incoming = {begin: set()}
+        pending = deque([begin])
+        while pending:
+            i = pending.popleft()
+            state = incoming[i].copy()
+            if i in opened:
+                state.add(opened[i])
+            if i in assignments:
+                name, alias = assignments[i]
+                if alias in state:
+                    state.add(name)
+                else:
+                    state.discard(name)
+            if i in returns:
+                continue
+            for target, safe in edges.get(i, [(i + 1, None)]):
+                if target >= end:
+                    continue
+                passed = state - safe if safe else state
+                if target not in incoming or not passed <= incoming[target]:
+                    incoming.setdefault(target, set()).update(passed)
+                    pending.append(target)
+        for i, name in reads.items():
+            if name in incoming.get(i, ()):
+                parsed.report(tokens[i+2], 'L7720',
+                              f'После ОткрытьФорму переменная {tokens[i].text} может содержать ГрупповойКонтекст. '
+                              'Прочитайте Форма.Параметр у открытой формы, используйте сохранённый список '
+                              'или проверьте текущий тип на СписокЗначений.', 'warning')
 
 
 def check_metadata_names(parsed: Parsed, catalog: Catalog, own: set[str], strict=False):
@@ -734,7 +1158,8 @@ def metadata_guards(tokens: list[Token]) -> list[tuple[int, int, set]]:
     return regions
 
 
-def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set[str], strict=False):
+def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set[str], strict=False,
+                     *, attribute_sites=None):
     """L7714: an attribute of an object made by СоздатьОбъект("<Тип>.<Вид>") absent from the base's metadata.
 
     A name holds the object when every assignment to it in its scope is that call with one
@@ -788,7 +1213,7 @@ def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set
             if i in parsed.header_tokens:
                 prev = None
                 continue
-            if prev is None or prev.text in (';', ':') or (prev.kind == 'id' and prev.key in STATEMENT_START):
+            if parsed.starts_statement(i, prev):
                 starts.append(i)
                 if symbol and tokens[i].key in ('перем', 'var'):
                     # A name follows Перем or a comma, as check_declarations reads it.
@@ -831,11 +1256,11 @@ def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set
                     if len(part) == 1 and part[0].kind == 'id':
                         assign(bound(part[0].key), None)
             elif follows(i + 1, '.') and not follows(i + 3, '(') and bound(token.key):
-                uses.append((i, bound(token.key)))
+                uses.append((i, bound(token.key), symbol.name if symbol else None))
     for key in held:
         if key[0] == 'module' and module_vars.get(key[1]):
             held[key] = None
-    for i, key in uses:
+    for i, key, procedure in uses:
         if key[0] == 'owner':
             if owned[key[1]].target is None:
                 continue
@@ -855,12 +1280,18 @@ def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set
             if name.key in catalog.object_attributes[cls]:
                 break
             attribute = metadata.attributes(cls, kind).get(name.key)
+            if attribute is None and parsed.is_guarded(i, {(None, name.key)}):
+                break
+            if attribute_sites is not None:
+                sites = attribute_sites.get((cls, kind.casefold(), name.key))
+                if sites is not None:
+                    sites.add(AttributeSite(parsed.source.path, parsed.source.module, name.line,
+                                            name.column, procedure, '.'.join(path)))
             if attribute is None:
-                if not parsed.is_guarded(i, {(None, name.key)}):
-                    parsed.report(name, 'L7714', f'{".".join(path)}: у объекта {cls}.{kind}{via} в метаданных '
-                                  f'{base} нет реквизита {name.text}; {origin}. 1С 7.7 загружает модуль, '
-                                  'а исполнение строки прерывает «Поле агрегатного объекта не обнаружено '
-                                  f'({name.text})».', severity)
+                parsed.report(name, 'L7714', f'{".".join(path)}: у объекта {cls}.{kind}{via} в метаданных '
+                              f'{base} нет реквизита {name.text}; {origin}. 1С 7.7 загружает модуль, '
+                              'а исполнение строки прерывает «Поле агрегатного объекта не обнаружено '
+                              f'({name.text})».', severity)
                 break
             if attribute.target is None:
                 break
@@ -1055,10 +1486,10 @@ def load_metadata(path: Path):
     return base_metadata(load(path))
 
 
-def global_module(path: Path) -> Source | None:
+def global_module(path: Path, *, data: bytes | None = None) -> Source | None:
     """The global module of a 1Cv7.MD alone, as the global context of other modules (task 022), or None."""
     path = path.resolve()
-    compound = CompoundFile(path.read_bytes())
+    compound = CompoundFile(path.read_bytes() if data is None else data)
     paths = cfb_paths(compound)
     for entry in compound.directory_entries:
         module = paths.get(entry.entry_id, '')
@@ -1104,7 +1535,28 @@ def owner_names(source: Source, catalog: Catalog) -> set[str]:
     return set(own or ()) | catalog.object_attributes[cls]
 
 
-def analyze(sources: list[Source], global_sources=(), allow=(), strict=False) -> dict:
+def skipped_declaration_check(source: Source) -> dict:
+    suffix = Path(source.path).suffix.casefold()
+    if suffix == '.md':
+        reason = 'Линтер не смог определить контекст этого модуля конфигурации. Проверьте модуль в Конфигураторе.'
+    elif suffix == '.ert':
+        reason = 'Не удалось прочитать контекст формы ERT. Проверьте диалог и таблицу формы.'
+    else:
+        reason = ('Нет контекста формы. Для текстового модуля укажите --dialog с его ERT или описанием формы JSON. '
+                  'Для модуля конфигурации проверьте собранный 1Cv7.MD.')
+    return {'rule': 'L7711', 'path': source.path, 'module': source.module,
+            'message': 'Пропущена проверка неопределённых переменных. ' + reason}
+
+
+def lint_status(errors, skipped_checks):
+    if errors:
+        return FAILED
+    return BLOCKED if skipped_checks else PASSED
+
+
+def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
+            attribute_sites: dict[tuple[str, str, str], set[AttributeSite]] | None = None) -> dict:
+    """Optionally collect L7714 sites for selected (class, folded object, folded member) keys."""
     parsed = [parse(source) for source in sources]
     external = [parse(source) for source in global_sources]
     # A local form's exported function is NOT a global function of the infobase.
@@ -1133,24 +1585,30 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False) ->
         diagnostics.extend(item.diagnostics)
     for item in parsed:
         visible_globals = {**external_symbols, **own_globals.get(item.source.path, {})}
+        own = visible_globals.keys() | item.symbols.keys()
         check_calls(item, visible_globals, builtins, strict)
         check_method_arity(item, catalog, strict)
+        check_form_parameters(item, own)
         check_line_length(item)
         complete = item.source.dialog is not None and (configuration_globals or item.source.path in own_global_paths)
         check_declarations(item, catalog, known | set(visible_globals) | owner_names(item.source, catalog), strict,
                            complete)
-        check_metadata_names(item, catalog, set(visible_globals) | set(item.symbols), strict)
-        check_attributes(item, catalog, set(visible_globals) | set(item.symbols), known | set(visible_globals), strict)
+        check_metadata_names(item, catalog, own, strict)
+        check_attributes(item, catalog, own, known | set(visible_globals), strict,
+                         attribute_sites=attribute_sites)
         diagnostics.extend(item.diagnostics)
     diagnostics.sort(key=lambda d: (d.path, d.module, d.line, d.column, d.rule))
+    skipped_checks = [skipped_declaration_check(item.source) for item in parsed if item.source.dialog is None]
+    errors = sum(d.severity == 'error' for d in diagnostics)
     contexts = {}
     for item in parsed:
         if item.source.metadata is not None:
             public = item.source.metadata.public()
             contexts.setdefault((public['path'], public['sha256']), public)
     return {'schema_version': 1, 'tool': 'lint77', 'version': VERSION,
+            'status': lint_status(errors, skipped_checks), 'skipped_checks': skipped_checks,
             'modules': len(parsed), 'global_context_modules': len(external),
-            'form_context_modules': sum(item.source.dialog is not None for item in parsed),
+            'form_context_modules': len(parsed) - len(skipped_checks),
             'md_context_modules': sum(item.source.dialog is not None and Path(item.source.path).suffix.casefold() == '.md'
                                       for item in parsed),
             'metadata_context_modules': sum(item.source.metadata is not None for item in parsed),
@@ -1158,7 +1616,7 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False) ->
             'metadata_guarded': sum(item.guarded for item in parsed),
             'attributes_checked': sum(item.attributes_checked for item in parsed),
             'catalog': catalog.provenance,
-            'errors': sum(d.severity == 'error' for d in diagnostics),
+            'errors': errors,
             'warnings': sum(d.severity == 'warning' for d in diagnostics),
             'limitations': LIMITATIONS, 'diagnostics': [asdict(d) for d in diagnostics]}
 
@@ -1224,15 +1682,19 @@ def main(argv=None) -> int:
                 module = f"::{d['module']}" if d['module'] else ''
                 rows.append(f"{d['path']}{module}:{d['line']}:{d['column']}: "
                             f"{d['severity']} {d['rule']}: {d['message']}")
+            for check in report['skipped_checks']:
+                module = f"::{check['module']}" if check['module'] else ''
+                rows.append(f"{check['path']}{module}: {check['rule']}. {check['message']}")
             rows.append(f"lint77 {VERSION}: модулей {report['modules']}; ошибок {report['errors']}; "
-                        f"предупреждений {report['warnings']}. Частичная проверка, не компилятор 1С.")
+                        f"предупреждений {report['warnings']}; модулей с пропуском L7711 "
+                        f"{len(report['skipped_checks'])}. Частичная проверка, не компилятор 1С.")
             output = '\n'.join(rows) + '\n'
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(output, encoding='utf-8', newline='\n')
         else:
             sys.stdout.write(output)
-        return 1 if report['errors'] else 0
+        return exit_code(report['status'])
     except (OSError, ValueError, ErtError, struct.error, RecursionError) as exc:
         error = {'schema_version': 1, 'tool': 'lint77', 'fatal_error': str(exc)}
         print(json.dumps(error, ensure_ascii=False) if args.format == 'json'

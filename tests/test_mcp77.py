@@ -335,7 +335,10 @@ class ServerProcessTests(unittest.TestCase):
                          "params": {"name": "lint", "arguments": {"paths": [str(good_module(self.dir))]}}})
         finally:
             client.process.stdin.close()
-        self.assertEqual(client.response(8)["result"]["structuredContent"]["exit_code"], 0)
+        result = client.response(8)["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["exit_code"], 2)
+        self.assertEqual(result["structuredContent"]["stdout"]["skipped_checks"][0]["rule"], "L7711")
         self.assertEqual(client.close(), 0)
 
 

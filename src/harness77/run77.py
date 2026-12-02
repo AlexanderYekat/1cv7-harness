@@ -93,7 +93,7 @@ def _configuration_stage(project, stand, run_dir):
 
 def _static_stage(project, stand=None, configuration=None):
     from .ert_module import CompoundFile, ErtError
-    from .lint77 import analyze, collect_paths, ert_dialog, load_metadata, load_sources
+    from .lint77 import analyze, collect_paths, ert_dialog, lint_status, load_metadata, load_sources
     from .lint77 import global_module as lint_global_module
     stage = Stage("static", required=True, scope=STAGE_SCOPES["static"])
     # The base the module runs on names the objects of L7712/L7713 (task 018): the
@@ -166,8 +166,10 @@ def _static_stage(project, stand=None, configuration=None):
     except (OSError, ValueError, ErtError) as error:
         return stage.finish(BLOCKED, reason=f"static_input_error: {type(error).__name__}: {error}")
     errors = sum(row["severity"] == "error" for row in diagnostics)
-    status = FAILED if errors else PASSED
-    return stage.finish(status, diagnostics=diagnostics,
+    skipped = report["skipped_checks"]
+    status = lint_status(errors, skipped)
+    return stage.finish(status, diagnostics=diagnostics, skipped_checks=skipped,
+                        reason="Пропущена проверка неопределённых переменных (L7711)." if status == BLOCKED else None,
                         errors=errors, warnings=sum(row["severity"] == "warning" for row in diagnostics),
                         metadata=({"sha256": metadata.sha256, "configuration": metadata.configuration,
                                    "source": metadata_source} if metadata is not None else None),

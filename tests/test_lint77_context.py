@@ -169,6 +169,8 @@ class FormContextTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             report, found = lint(self.ert(folder, "Процедура П()\r\nХ = Нет77;\r\nКонецПроцедуры", page2=b"MOXCEL\xff\xff"))
         self.assertEqual((report["form_context_modules"], found), (0, []))
+        skipped, = report["skipped_checks"]
+        self.assertEqual((report["status"], skipped["rule"], skipped["module"]), ("blocked", "L7711", "MD Programm text"))
 
     def test_without_tables_no_table_attribute(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -242,6 +244,9 @@ class MdContextTests(unittest.TestCase):
                                           "\r\nКонецПроцедуры")
         self.assertEqual([(folder, line) for folder, line, _, _ in found], [("TypedText", 3)])
         self.assertEqual(report["md_context_modules"], 1)
+        skipped, = report["skipped_checks"]
+        self.assertEqual((skipped["rule"], skipped["module"]),
+                         ("L7711", "Operation/Operation_Number2/WorkBook/MD Programm text"))
 
     def test_l7711_is_an_error_with_the_configurations_global_module(self):
         # Task 022 (series 0; the owner's decision of 22.10.2026): with the global module of its own 1Cv7.MD the

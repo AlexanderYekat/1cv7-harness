@@ -137,8 +137,10 @@ def verify(args):
         summary["tests"] = {"total": int(count[1]), "skipped": int(skipped[1]) if skipped else 0}
         example = foreign / "пример.1s"
         shutil.copy2(source / "examples/hello.1s", example)
-        result = run("console-lint", [console, "lint", example, "--format", "json"], foreign)
-        assert json.loads(result.stdout)["errors"] == 0
+        result = run("console-lint", [console, "lint", example, "--format", "json"], foreign, 2)
+        report = json.loads(result.stdout)
+        assert report["status"] == "blocked" and report["errors"] == 0
+        assert [(c["rule"], Path(c["path"])) for c in report["skipped_checks"]] == [("L7711", example)]
         for case, expected in (("p1", 60), ("p2", 7)):
             result = run(f"console-{case}", [console, "compiler-protocol", cases / f"fixtures/compiler_protocol77/{case}.txt"], foreign, 1)
             report = json.loads(result.stdout)

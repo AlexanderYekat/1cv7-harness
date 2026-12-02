@@ -226,7 +226,7 @@ class ContextTests(unittest.TestCase):
     def test_cli_metadata_reports_its_context(self):
         code, stdout, _ = self.cli("--metadata", str(self.md), str(self.module))
         report = json.loads(stdout)
-        self.assertEqual(code, 0)
+        self.assertEqual((code, report["status"]), (2, "blocked"))
         self.assertEqual([(d["rule"], d["line"]) for d in report["diagnostics"]], [("L7712", 1)])
         self.assertEqual(report["metadata_context_modules"], 1)
         self.assertEqual(report["metadata"], [{"path": str(self.md.resolve()),
@@ -235,7 +235,7 @@ class ContextTests(unittest.TestCase):
         code, _, _ = self.cli("--strict", "--metadata", str(self.md), str(self.module))
         self.assertEqual(code, 1)
         code, stdout, _ = self.cli(str(self.module))
-        self.assertEqual((code, json.loads(stdout)["diagnostics"]), (0, []))
+        self.assertEqual((code, json.loads(stdout)["diagnostics"]), (2, []))
 
     def test_cli_refuses_bad_metadata(self):
         broken = self.root / "broken.md"

@@ -233,6 +233,30 @@ class FormContextTests(unittest.TestCase):
         self.assertEqual([(d['rule'], d['line']) for d in report['diagnostics']], [('L7711', 3)])
         self.assertEqual(self.cli(module, '--dialog', module)[0], 2)  # not an ERT
 
+    def test_skipped_module_blocks_mixed_inputs_and_names_the_missing_context(self):
+        form = self.dir / 'form.ert'
+        form.write_bytes(make_ert(ert.encode_dialog(DIALOG), procedure('Сообщить(выбДатаНач);')))
+        source = self.dir / 'Форма.1s'
+        source.write_text(procedure('Сообщить(СпрСкл);'), encoding='utf-8')
+        code, report = self.cli(form, source, '--strict')
+        self.assertEqual((code, report['status'], report['errors'], report['form_context_modules']),
+                         (2, 'blocked', 0, 1))
+        skipped, = report['skipped_checks']
+        self.assertEqual((skipped['rule'], Path(skipped['path']), skipped['module']), ('L7711', source, ''))
+        text = subprocess.run([sys.executable, '-m', 'harness77', 'lint', str(source)],
+                              capture_output=True, encoding='utf-8')
+        self.assertEqual(text.returncode, 2)
+        for term in ('Форма.1s', 'L7711', 'Пропущена проверка неопределённых переменных', '--dialog', '1Cv7.MD'):
+            self.assertIn(term, text.stdout)
+        code, report = self.cli(form, source, '--strict', '--dialog', form)
+        self.assertEqual((code, report['status'], report['skipped_checks']), (1, 'failed', []))
+        finding, = report['diagnostics']
+        self.assertEqual(finding['rule'], 'L7711')
+        self.assertIn('СпрСкл', finding['message'])
+        source.write_text(procedure('СпрСкл = 1;', 'Сообщить(СпрСкл);'), encoding='utf-8')
+        code, report = self.cli(form, source, '--strict', '--dialog', form)
+        self.assertEqual((code, report['status'], report['skipped_checks']), (0, 'passed', []))
+
     def test_dialog_input_is_never_the_report(self):
         form = self.dir / 'form.ert'
         form.write_bytes(make_ert(ert.encode_dialog(DIALOG)))
@@ -251,11 +275,26 @@ class FormContextTests(unittest.TestCase):
     def test_report_names_the_catalog(self):
         report = analyze('А = 1;')
         self.assertEqual(report['catalog']['platform_version'], '7.70.027')
-        self.assertEqual(report['version'], '0.6.0')
+        self.assertEqual(report['version'], lint77.VERSION)
 
 
 class RunStaticContextTests(unittest.TestCase):
     """`run` checks the text module in the form context of its build template."""
+
+    def test_skipped_check_blocks_a_run_with_successful_simulated_platform_tests(self):
+        from stage4_fixtures import base_scenario, run, write_project, write_sim_stand
+        from test_lint77 import make_ert as module_without_dialog
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = write_project(root)
+            (root / 'form.ert').write_bytes(module_without_dialog('Сообщить(42);'))
+            report = run(project, write_sim_stand(root, base_scenario()), root / 'runs')
+            stages = {s['stage']: s for s in report['stages']}
+            self.assertEqual(stages['tests']['status'], 'passed')
+            self.assertEqual((report['exit_code'], stages['static']['status']), (2, 'blocked'))
+            skipped, = stages['static']['skipped_checks']
+            self.assertEqual((skipped['rule'], Path(skipped['path'])), ('L7711', root / 'module.1s'))
+            self.assertIn('L7711', report['reason'])
 
     def test_template_dialog_reaches_the_static_stage(self):
         from stage4_fixtures import base_scenario, run, write_project, write_sim_stand

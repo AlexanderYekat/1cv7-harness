@@ -287,9 +287,10 @@ class ContextTests(unittest.TestCase):
             completed = subprocess.run([sys.executable, "-m", "harness77", "lint", str(folder / "m.1s"), "--metadata",
                                         str(folder / "1Cv7.MD"), "--format", "json"],
                                        capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.returncode, 2, completed.stderr)
         report = json.loads(completed.stdout)
-        self.assertEqual(report["version"], "0.6.0")
+        self.assertEqual(report["status"], "blocked")
+        self.assertEqual(report["version"], lint77.VERSION)
         self.assertEqual([d["rule"] for d in report["diagnostics"]], ["L7714"])
         self.assertEqual((report["attributes_checked"], report["metadata_guarded"]), (2, 1))
 
