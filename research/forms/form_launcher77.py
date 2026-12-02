@@ -752,7 +752,7 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
                 if "round_trip" in record:
                     record["form_open"] = form.alive(dialog)
                     if control is not None and record["form_open"]:
-                        record["state"] = form.element_state(control, checkbox=step.get("element_class") == "CHECKBOX")
+                        record["state"] = form.element_state(control, checkbox=step.get("element_class") in ("CHECKBOX", "RADIO"))
                     if tabular and record["form_open"]:
                         record["table"] = form.table_windows(control["hwnd"])
                 if (step['kind'] in scenario77.COMBO_READ_KINDS and record.get('form_open')
@@ -1157,8 +1157,8 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
         if chain.window is None and chain.record.get("choice") and not chain.record.get("choice_checked"):
             # Enter may run the column's formula and its dialog chain first. Only then compare references.
             self.verify_choice(form, chain)
-        if chain.window is None and chain.record.get('combo'):
-            form.combo_selected(chain.record, {'returned': True, 'last_error': 0})
+        if chain.window is None and (chain.record.get('combo') or chain.record.get('listbox')):
+            form.verify_selection(chain.record, {'returned': True, 'last_error': 0})
 
     def call(self, step):
         """The step's next call to 1C, numbered by ``trip_number``: its own number first."""
@@ -1184,8 +1184,8 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
             record, pending = form.click_pending(inspection, control["id"])
             finish = finish_click
         elif step["kind"] == "select":
-            record, pending = form.select_combo(inspection, control["id"], step["text"])
-            finish = form.combo_selected
+            record, pending = form.select_item(inspection, control["id"], step["text"], step["element_class"])
+            finish = form.verify_selection
         else:
             record, pending = form.enter_text(inspection, control["id"], step["text"],
                                               self.leave_to(form, step, ids, windows))
@@ -1964,7 +1964,8 @@ End If''')
             watcher = FormWatcher(out, lifecycle, desktop, description, actions(self.parameters),
                                   self.run_dir / "form", visual_probe=self.parameters.get("visual_probe") is True,
                                   captures=self.requests, configuration=self.configuration, steps=steps,
-                                  show=steps is not None and bool(description.get("browser")),
+                                  show=steps is not None and (bool(description.get("browser"))
+                                                              or any(s["kind"] == "tab" for s in steps)),
                                   created_description=created_description,
                                   direct_existing=bool(scenario77.existing_document(self.parameters)))
             if getattr(self, 'children_form', None):

@@ -35,7 +35,7 @@ class InspectTests(unittest.TestCase):
         form.user = Mock()
         form.user.GetParent.return_value = 10
         form.user.GetDlgCtrlID.return_value = 20
-        form.combo_state = Mock(return_value=dict(items=items, index=index, text=items[index] if index >= 0 else None))
+        form.choice_state = Mock(return_value=dict(items=items, index=index, text=items[index] if index >= 0 else None))
         form.element_state = Mock(return_value=dict(text='', visible=False, enabled=False))
         form.focused = Mock(return_value={'hwnd': 30, 'id': 40})
         form.send = Mock(side_effect=AssertionError('inspection must not send a mutating message'))
@@ -59,13 +59,13 @@ class InspectTests(unittest.TestCase):
         for change in ('items', 'focus', 'state', 'error', 'parent', 'id'):
             form = self.native(['А'], 0)
             if change == 'items':
-                form.combo_state.side_effect = [form.combo_state.return_value, dict(items=['Б'], index=0, text='Б')]
+                form.choice_state.side_effect = [form.choice_state.return_value, dict(items=['Б'], index=0, text='Б')]
             elif change == 'focus':
                 form.focused.side_effect = [None, {'hwnd': 99}]
             elif change == 'state':
                 form.element_state.side_effect = [dict(visible=False, enabled=False), dict(visible=True, enabled=False)]
             elif change == 'error':
-                form.combo_state.side_effect = [form.combo_state.return_value, RuntimeError('CB_GETLBTEXT timed out')]
+                form.choice_state.side_effect = [form.choice_state.return_value, RuntimeError('CB_GETLBTEXT timed out')]
             elif change == 'parent':
                 form.user.GetParent.return_value = 99
             else:

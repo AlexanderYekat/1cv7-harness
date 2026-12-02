@@ -311,7 +311,7 @@ def exports(text):
 
 
 def _form_change(form, relative, raw, metadata, module_text, global_exports):
-    """(form77.Rebuilt, Dialog Stream bytes) of a description, or None when it gives the template's dialog."""
+    """The rebuilt form and its optional changed Dialog Stream."""
     from .form77 import FormContext, describe, dialog_payload, loads, rebuild
     try:
         description = loads(raw)
@@ -320,8 +320,10 @@ def _form_change(form, relative, raw, metadata, module_text, global_exports):
         # The configuration names and numbers the kinds of its own forms: it is both the target and the copy.
         result = rebuild(form.text, description, module_text, metadata, metadata,
                          FormContext.of(form.owner, metadata, global_exports(), form.module))
-        if result.text == form.text:
+        if result.text == form.text and result.module_text == module_text:
             return None
+        if result.text == form.text:
+            return result, None
         payload = dialog_payload(result.text, form.payload)
         if decode_dialog(payload) != result.text:
             raise ErtError("диалог не читается обратно")
@@ -341,7 +343,7 @@ def build(template, modules, output):
     by_file = {module.file.casefold(): module for module in found}
     by_form = {form.file.casefold(): form for form in forms}
     recorded, index = _index(folder)
-    inputs, changes, seen, described = [(template, data)], [], {}, []
+    inputs, changes, seen, described = [(template, data)], {}, {}, []
     for relative in _files(folder):
         if relative == INDEX:
             continue
@@ -362,8 +364,8 @@ def build(template, modules, output):
             continue
         changed = _changed(module, relative, raw, recorded)
         if changed is not None:
-            changes.append((module, *changed))
-    expected = {module.entry_id: new for module, new, _ in changes}
+            changes[module.file] = (module, *changed)
+    expected = {module.entry_id: new for module, new, _ in changes.values()}
     # A formula and an identifier are checked against the modules as they will be in the build.
     final = {module.file: expected.get(module.entry_id, module.raw).decode("cp1251") for module in found}
     memo = {}
@@ -375,10 +377,19 @@ def build(template, modules, output):
 
     form_changes = []
     for form, relative, raw in described:
-        changed = _form_change(form, relative, raw, metadata, final.get(form.module_file), global_exports)
+        source = final.get(form.module_file)
+        changed = _form_change(form, relative, raw, metadata, source, global_exports)
         if changed is not None:
-            form_changes.append((form, *changed))
-    dialogs = {form.entry_id: payload for form, _, payload in form_changes}
+            result, payload = changed
+            form_changes.append((form, result, payload))
+            if result.module_text != source:
+                module = by_file[form.module_file.casefold()]
+                new, encoding = _changed(module, module.file, result.module_text.encode("utf-8"), recorded)
+                if module.file in changes:
+                    encoding = changes[module.file][2]
+                changes[module.file] = (module, new, encoding)
+                expected[module.entry_id] = new
+    dialogs = {form.entry_id: payload for form, _, payload in form_changes if payload is not None}
     replacements = {key: compress_module(new) for key, new in expected.items()} | dialogs
     rebuilt = compound.rebuild(replacements) if replacements else data
     verify = lambda disk: _verify(compound, disk, expected, dialogs)
@@ -392,7 +403,7 @@ def build(template, modules, output):
             "changed": [{"file": module.file, "path": module.path, "object": module.object, "module": module.module,
                          "encoding": encoding, "sha256_before": sha256(module.raw), "sha256_after": sha256(new),
                          "lines_before": module.raw.count(b"\n") + 1, "lines_after": new.count(b"\n") + 1}
-                        for module, new, encoding in changes],
+                        for module, new, encoding in changes.values()],
             "unchanged_modules": len(found) - len(changes),
             "changed_forms": [{"file": form.file, "path": form.path, "object": form.object, "module": form.module,
                                "module_file": form.module_file, "module_path": form.module_path,

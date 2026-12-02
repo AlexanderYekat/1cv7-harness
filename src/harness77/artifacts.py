@@ -152,12 +152,11 @@ def build(template, source, output, *, encoding="auto", legacy_normalize=False, 
     notes = []
     if legacy_normalize:
         text, notes = sanitize_for_cp1251(text)
-    source_bytes = text.encode("cp1251", errors="strict")
-    replacements = {module.entry_id: compress_module(source_bytes)}
     streams = form_report = None
     if form is not None:
-        streams, form_report = _form(compound, form, form_data, text, metadata)
-        replacements.update(streams)
+        streams, form_report, text = _form(compound, form_data, text, metadata)
+    source_bytes = text.encode("cp1251", errors="strict")
+    replacements = {module.entry_id: compress_module(source_bytes), **(streams or {})}
     rebuilt = compound.rebuild(replacements)
     verify = lambda data: _verify_build(compound, module.entry_id, source_bytes, data, streams)
     verify(rebuilt)
@@ -180,34 +179,34 @@ def build(template, source, output, *, encoding="auto", legacy_normalize=False, 
     return report
 
 
-def _form(compound, form, form_data, module_text, metadata=None):
-    """{entry id: new bytes} of the form's streams and the form part of the report."""
+def _form(compound, form_data, module_text, metadata=None):
+    """The form's streams, the form part of the report and the resulting module text."""
     from .form77 import dialog_entry, dialog_payload, loads, rebuild
     from .metadata77 import STREAM, Metadata
     entry = dialog_entry(compound)
     old_payload = compound.read_stream(entry)
     old_text = decode_dialog(old_payload)
     template = Metadata.of_ert(compound)
-    new_text, changes, action, kinds = rebuild(old_text, loads(form_data), module_text, metadata, template)
-    payload = dialog_payload(new_text, old_payload)
-    if decode_dialog(payload) != new_text:
+    result = rebuild(old_text, loads(form_data), module_text, metadata, template)
+    payload = dialog_payload(result.text, old_payload)
+    if decode_dialog(payload) != result.text:
         raise ErtError("Диалог формы не читается обратно")
     streams = {entry.entry_id: payload}
     report = {"sha256": sha256(form_data), "template_dialog_sha256": sha256(old_text.encode("cp1251")),
-              "dialog_sha256": sha256(new_text.encode("cp1251")), "dialog_unchanged": new_text == old_text,
-              "changes": changes, "kinds": kinds}
+              "dialog_sha256": sha256(result.text.encode("cp1251")), "dialog_unchanged": result.text == old_text,
+              "changes": result.changes, "kinds": result.kinds}
     if metadata is not None:
         # The target base: every kind of the form is in it by name (task 013).
         report["metadata"] = metadata.public()
     if template is not None:
-        report["ert_metadata"] = {"action": action, "template_sha256": template.sha256,
+        report["ert_metadata"] = {"action": result.ert_metadata, "template_sha256": template.sha256,
                                   "template_configuration": template.configuration}
-    if action == "replaced":
+    if result.ert_metadata == "replaced":
         # 1C finds the kind of a field in the ERT's own copy (task 012): it becomes the target's.
         copy = next(e for e in compound.directory_entries if e.object_type == 2 and e.name == STREAM)
         streams[copy.entry_id] = metadata.ert_stream()
         report["ert_metadata"].update(sha256=sha256(streams[copy.entry_id]), configuration=metadata.configuration)
-    return streams, report
+    return streams, report, result.module_text
 
 
 def extract(input_path, output):

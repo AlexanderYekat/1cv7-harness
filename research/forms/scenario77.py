@@ -74,7 +74,8 @@ KEYS = {"insert": ("Insert", 0x2D, True), "delete": ("Delete", 0x2E, True), "ent
 TABLE_WINDOW_ID, LINE_NUMBER, TYPED = 4151, "НомерСтроки", ("S", "N", "D")
 TABLE_ERROR = "error:"
 # Classes of the description a step accepts; a text check reads any window.
-CLASSES = {**{kind: ("COMBOBOX",) for kind in COMBO_READ_KINDS}, "select": ("COMBOBOX",), "click": ("BUTTON", "CHECKBOX"), "input": ("1CEDIT", "BMASKED"), "checked": ("CHECKBOX",)}
+CLASSES = {**{kind: ("COMBOBOX",) for kind in COMBO_READ_KINDS}, "select": ("COMBOBOX", "LISTBOX"),
+           "click": ("BUTTON", "CHECKBOX", "RADIO"), "input": ("1CEDIT", "BMASKED"), "checked": ("CHECKBOX", "RADIO")}
 NAME = re.compile(r"[^\W\d]\w*\Z")
 STEP_MARKER = "HARNESS77-STEP:"
 REQUEST = "form-step-request"
@@ -858,8 +859,8 @@ def judge(step, record, pending, form_open):
             return f"{name}: {action.get('message') or 'the message'} did not return{after}"
         if action.get("choice") and not action.get("choice_verified"):
             return f"{name}: the returned reference was not verified"
-        if action.get("combo") and not action.get("selection_verified"):
-            return f"{name}: COMBOBOX selection was not verified"
+        if (action.get("combo") or action.get("listbox")) and not action.get("selection_verified"):
+            return f"{name}: {step.get('element_class', 'COMBOBOX')} selection was not verified"
     trip = record.get("round_trip") or {}
     if not trip.get("returned"):
         return f"{name}: 1C did not answer after the step: {trip.get('error') or 'no answer'}"

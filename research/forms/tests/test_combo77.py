@@ -47,51 +47,61 @@ class NativeContractTests(unittest.TestCase):
         self.form.user.GetParent.return_value = 10
         self.form.user.GetDlgCtrlID.return_value = 42
         self.form.element_state = Mock(return_value={'enabled': True, 'visible': True})
-        self.form.combo_state = Mock(return_value={'items': ['Первый', 'Второй'], 'index': 0, 'text': 'Первый'})
+        self.form.choice_state = Mock(return_value={'items': ['Первый', 'Второй'], 'index': 0, 'text': 'Первый'})
         self.form.send = Mock(return_value=(True, 1, 0))
         self.inspection = {'controls': [{'id': 42, 'hwnd': 20}], 'chain': [{'hwnd': 10}]}
 
     def test_exact_unique_match_before_mutation(self):
         for text, items in [('второй', ['Первый', 'Второй']), ('Втор', ['Второй']),
                             ('Второй', ['Второй', 'Второй']), ('x', [])]:
-            self.form.combo_state.return_value = dict(items=items, index=-1, text=None)
-            record, pending = self.form.select_combo(self.inspection, 42, text)
+            self.form.choice_state.return_value = dict(items=items, index=-1, text=None)
+            record, pending = self.form.select_item(self.inspection, 42, text)
             self.assertIn('matching items', record['refused'])
             self.assertIsNone(pending)
         self.form.send.assert_not_called()
 
     def test_select_notifies_once_and_checks_readback(self):
         with patch.object(window, 'Pending') as pending:
-            record, _ = self.form.select_combo(self.inspection, 42, 'Второй')
+            record, _ = self.form.select_item(self.inspection, 42, 'Второй')
         pending.assert_called_once_with(self.form, 10, window.WM_COMMAND, (1 << 16) | 42, 20)
         self.form.send.assert_called_once_with(20, 0x014E, 1)
-        self.form.combo_state.return_value = dict(items=['Первый', 'Второй'], index=1, text='Второй')
-        self.form.combo_selected(record, {'returned': True})
+        self.form.choice_state.return_value = dict(items=['Первый', 'Второй'], index=1, text='Второй')
+        self.form.verify_selection(record, {'returned': True})
         self.assertTrue(record['selection_verified'])
-        self.form.combo_state.return_value['text'] = 'Другой'
-        self.form.combo_selected(record, {'returned': True})
+        self.form.choice_state.return_value['text'] = 'Другой'
+        self.form.verify_selection(record, {'returned': True})
         self.assertFalse(record['selection_verified'])
 
     def test_current_item_is_noop(self):
-        record, pending = self.form.select_combo(self.inspection, 42, 'Первый')
+        record, pending = self.form.select_item(self.inspection, 42, 'Первый')
         self.assertTrue(record['selection_verified'])
         self.assertFalse(record['notification_sent'])
         self.assertIsNone(pending)
         self.form.send.assert_not_called()
 
+    def test_listbox_selects_by_index_and_verifies_the_bound_control(self):
+        with patch.object(window, 'Pending') as pending:
+            record, _ = self.form.select_item(self.inspection, 42, 'Второй', 'LISTBOX')
+        self.form.send.assert_called_once_with(20, 0x0186, 1)
+        pending.assert_called_once_with(self.form, 10, window.WM_COMMAND, (1 << 16) | 42, 20)
+        self.form.choice_state.return_value = dict(items=['Первый', 'Второй'], index=1, text='Второй')
+        self.form.verify_selection(record, {'returned': True})
+        self.form.choice_state.assert_called_with(20, 'LISTBOX')
+        self.assertTrue(record['selection_verified'])
+
     def test_disabled_hidden_wrong_parent_or_send_failure(self):
         for state in ({'enabled': False, 'visible': True}, {'enabled': True, 'visible': False}, {'error': 'gone'}):
             self.form.element_state.return_value = state
-            self.assertIn('refused', self.form.select_combo(self.inspection, 42, 'Второй')[0])
+            self.assertIn('refused', self.form.select_item(self.inspection, 42, 'Второй')[0])
         self.form.send.assert_not_called()
         self.form.element_state.return_value = {'enabled': True, 'visible': True}
         self.form.user.GetParent.return_value = 11
-        self.assertIn('parent', self.form.select_combo(self.inspection, 42, 'Второй')[0]['refused'])
+        self.assertIn('parent', self.form.select_item(self.inspection, 42, 'Второй')[0]['refused'])
         self.form.send.assert_not_called()
         self.form.user.GetParent.return_value = 10
         self.form.send.return_value = (False, 0, 1460)
         with patch.object(window, 'Pending') as pending:
-            self.assertIn('CB_SETCURSEL', self.form.select_combo(self.inspection, 42, 'Второй')[0]['refused'])
+            self.assertIn('CB_SETCURSEL', self.form.select_item(self.inspection, 42, 'Второй')[0]['refused'])
             pending.assert_not_called()
 
 
@@ -122,18 +132,18 @@ class ReadbackTests(unittest.TestCase):
         self.form.send = Mock(side_effect=send)
 
     def test_unicode_items_and_zero_based_selection(self):
-        state = self.form.combo_state(20)
+        state = self.form.choice_state(20)
         self.assertEqual(state, dict(items=self.items, index=1, text=self.items[1]))
 
     def test_foreign_window_and_unsupported_style_refused_without_messages(self):
         self.form.modal.owner.return_value = (99, 11)
         with self.assertRaisesRegex(RuntimeError, 'verified server thread'):
-            self.form.combo_state(20)
+            self.form.choice_state(20)
         self.form.modal.owner.return_value = (10, 11)
         for style in (1, 3 | 0x10, 2 | 0x20):
             self.form.style.return_value = style
             with self.assertRaisesRegex(RuntimeError, 'with strings'):
-                self.form.combo_state(20)
+                self.form.choice_state(20)
         self.form.send.assert_not_called()
 
     def test_count_errors_and_bounds(self):
@@ -141,17 +151,28 @@ class ReadbackTests(unittest.TestCase):
             self.form.send.side_effect = None
             self.form.send.return_value = result
             with self.assertRaises(RuntimeError):
-                self.form.combo_state(20)
+                self.form.choice_state(20)
+
+    def test_listbox_rejects_multiple_selection_and_owner_draw_without_strings(self):
+        def list_name(hwnd, buffer, size):
+            buffer.value = 'ListBox'
+            return len(buffer.value)
+        self.form.user.GetClassNameW.side_effect = list_name
+        for style in (0x8, 0x800, 0x2000, 0x4000, 0x10, 0x20):
+            with self.subTest(style=style), self.assertRaisesRegex(RuntimeError, 'single-selection'):
+                self.form.style.return_value = style
+                self.form.choice_state(20, 'LISTBOX')
+        self.form.send.assert_not_called()
 
     def test_missing_selection_and_oversized_text(self):
         original = self.form.send.side_effect
         self.form.send.side_effect = lambda hwnd, msg, *args: ((True, 0xffffffff, 0)
             if msg == 0x0147 else original(hwnd, msg, *args))
-        self.assertIsNone(self.form.combo_state(20)['text'])
+        self.assertIsNone(self.form.choice_state(20)['text'])
         self.form.send.side_effect = lambda hwnd, msg, *args: ((True, 4097, 0)
             if msg == 0x0149 else original(hwnd, msg, *args))
         with self.assertRaisesRegex(RuntimeError, '4096'):
-            self.form.combo_state(20)
+            self.form.choice_state(20)
 
 
 class DispatchTests(unittest.TestCase):
@@ -160,14 +181,14 @@ class DispatchTests(unittest.TestCase):
         form = Mock()
         form.top_windows.return_value = set()
         record = dict(combo=True, returned=True)
-        form.select_combo.return_value = record, None
-        step = {'index': 1, 'kind': 'select', 'text': 'Второй'}
+        form.select_item.return_value = record, None
+        step = {'index': 1, 'kind': 'select', 'text': 'Второй', 'element_class': 'COMBOBOX'}
         chain = watcher.begin(form, {}, step, {'id': 42}, {}, {})
-        form.select_combo.assert_called_once_with({}, 42, 'Второй')
+        form.select_item.assert_called_once_with({}, 42, 'Второй', 'COMBOBOX')
         watcher.call = Mock(return_value={'complete': True})
         form.modal_window.return_value = None
         watcher.settle(form, chain, step)
-        form.combo_selected.assert_called_once_with(record, {'returned': True, 'last_error': 0})
+        form.verify_selection.assert_called_once_with(record, {'returned': True, 'last_error': 0})
 
 
 if __name__ == '__main__':

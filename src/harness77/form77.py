@@ -1,7 +1,7 @@
 """Form description of an ERT dialog: lossless extract and verified changes (tasks 008, 011–013).
 
 The description is versioned JSON with the supported properties only: the form
-caption, size and layers; per control its numeric ID, class, caption, position,
+caption, size and layers, with optional tabs for the build; per control its numeric ID, class, caption, position,
 size, formula, identifier, layer and (version 2) data type; version 3 names the
 configuration object of a reference type (task 012) by the copy of the metadata
 the ERT carries, and a target base is checked by these names (task 013). It is
@@ -43,6 +43,7 @@ GEOMETRY = (("x", X), ("y", Y), ("width", WIDTH), ("height", HEIGHT))
 CONTROL_KEYS = ("id", "class", "caption", "x", "y", "width", "height", "formula", "identifier", "layer", "type")
 CONTROL_KEYS_V1 = CONTROL_KEYS[:-1]
 FORM_KEYS = ("caption", "width", "height", "layers")
+TAB_KEYS = ("caption", "layers")
 TOP_KEYS = ("schema", "schema_version", "template_dialog_sha256", "form", "controls")
 TYPE_KEYS = ("kind", "length", "precision", "code", "object", "object_id")
 # Field 14 holds the type code (task 011 survey): S, N, D, U; B, E, O, K, T are references
@@ -83,7 +84,9 @@ DEFAULTS = {
     # in the most frequent normalized record disables the control).
     # CBS_DROPDOWNLIST; the height includes the list opened below the field.
     ("COMBOBOX", None): _default("COMBOBOX", "1352663107", flags="16777216"),
-    ("COMBOBOX", "undefined"): _default("COMBOBOX", "1352663107", flags="16777216"),
+    ("LISTBOX", None): _default("LISTBOX", "1352663297"),
+    ("TABLE", None): _default("TABLE", "1352663040", flags="16777216"),
+    ("RADIO", "number"): _default("RADIO", "1342177289", "N"),
 }
 # The most frequent BMASKED record of each reference code differs from the number
 # field in the flags only (task 012): B 45 of 114, O 9 of 20, E 1 of 1, T 4 of 6,
@@ -100,9 +103,12 @@ NEW_CLASSES = {
     "BMASKED": {"required": ("identifier", "type"), "kinds": ("number", "date", REFERENCE), "formula": False},
     "CHECKBOX": {"required": ("caption", "identifier"), "kinds": ("number",), "formula": False},
     "COMBOBOX": {"required": ("identifier",), "kinds": ("undefined",), "formula": False},
+    "LISTBOX": {"required": ("identifier",), "kinds": ("undefined",), "formula": False},
+    "TABLE": {"required": ("identifier",), "kinds": ("undefined",), "formula": False},
+    "RADIO": {"required": ("caption",), "kinds": ("number",), "formula": False},
 }
 FORMULAS = {kind: rules["formula"] for kind, rules in NEW_CLASSES.items() if rules["formula"] is not None}
-CHECKBOX_TYPE = {"kind": "number", "length": 1}
+DEFAULT_TYPES = {"CHECKBOX": {"kind": "number", "length": 1}, "RADIO": {"kind": "number", "length": 3}}
 
 NAME = re.compile(r"[A-Za-zА-Яа-яЁё_][0-9A-Za-zА-Яа-яЁё_]*\Z")
 CALL = re.compile(r"\s*([A-Za-zА-Яа-яЁё_][0-9A-Za-zА-Яа-яЁё_]*)\s*\(.*\)\s*;?\s*\Z", re.DOTALL)
@@ -110,7 +116,7 @@ CALL = re.compile(r"\s*([A-Za-zА-Яа-яЁё_][0-9A-Za-zА-Яа-яЁё_]*)\s*\(
 # one Multicolumn record of the dialog's Browser section, 43 fields like a control (416 forms of
 # base-for-test, 334 of Торговля+Склад); a new or moved control must not cover it.
 BROWSER, MULTICOLUMN, TABLE_PART = "Browser", "Multicolumn", "табличная часть"
-DATA_CLASSES = ("1CEDIT", "BMASKED", "CHECKBOX")
+DATA_CLASSES = ("1CEDIT", "BMASKED", "CHECKBOX", "RADIO")
 # Built-in attributes: their fields take the type from the object's properties, not from a record.
 BUILTIN = {"Документ": ("НомерДок", "ДатаДок", "ВремяДок"),
            "Справочник": ("Код", "Наименование", "Родитель", "Владелец")}
@@ -301,7 +307,7 @@ def dumps(description):
 
 
 def loads(data):
-    """Description from UTF-8 JSON bytes, with the exact shape of schema version 1 or 2."""
+    """Description from UTF-8 JSON bytes."""
     try:
         description = json.loads(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError) as error:
@@ -313,17 +319,29 @@ def loads(data):
         raise ErtError(f"Поддерживается schema_version = {' или '.join(map(str, SCHEMA_VERSIONS))}")
     _keys(description, TOP_KEYS, TOP_KEYS, "Описание")
     form = description["form"]
-    _keys(form, FORM_KEYS, FORM_KEYS, "form")
-    _typed(form, "form", caption=str, width=int, height=int, layers=list)
+    _keys(form, (*FORM_KEYS, "tabs") if version >= 3 else FORM_KEYS, FORM_KEYS, "form")
+    _typed(form, "form", caption=str, width=int, height=int, layers=list, tabs=list)
     if not all(isinstance(x, str) for x in form["layers"]):
         raise ErtError("form.layers: нужен список строк")
+    for number, tab in enumerate(form.get("tabs", ()), start=1):
+        where = f"form.tabs[{number}]"
+        _keys(tab, TAB_KEYS, TAB_KEYS, where)
+        _typed(tab, where, caption=str, layers=list)
+        if not all(isinstance(layer, str) for layer in tab["layers"]):
+            raise ErtError(f"{where}.layers: нужен список строк")
     if not isinstance(description["template_dialog_sha256"], str):
         raise ErtError("template_dialog_sha256: нужна строка")
     if not isinstance(description["controls"], list):
         raise ErtError("controls: нужен список")
     for number, item in enumerate(description["controls"], start=1):
         where = f"controls[{number}]"
-        _keys(item, CONTROL_KEYS if version >= 2 else CONTROL_KEYS_V1, ("class",), where)
+        allowed = CONTROL_KEYS if version >= 2 else CONTROL_KEYS_V1
+        if version >= 3 and isinstance(item, dict) and item.get("class") == "RADIO":
+            allowed = (*allowed, "options")
+        _keys(item, allowed, ("class",), where)
+        if "options" in item and (not isinstance(item["options"], list) or not item["options"]
+                                  or not all(isinstance(s, str) and s.strip() for s in item["options"])):
+            raise ErtError(f"{where}.options: нужен непустой список подписей")
         _typed(item, where, id=int, x=int, y=int, width=int, height=int, type=dict,
                **{key: str for key in ("class", "caption", "formula", "identifier", "layer")})
         if "type" in item:
@@ -431,6 +449,50 @@ def _caption(value, where):
     return value
 
 
+def _tab_layers(frame, form, old_layers, changes):
+    """Append new layers without changing the designer's active layer or existing flags."""
+    layers = form["layers"]
+    if layers[:len(old_layers)] != old_layers:
+        raise ErtError("Удаление, перестановка или переименование слоёв формы не поддерживается")
+    names = {layer.casefold() for layer in old_layers}
+    for layer in layers[len(old_layers):]:
+        if not layer.strip() or layer != layer.strip() or not layer.isprintable() or "," in layer:
+            raise ErtError(f"form.layers: недопустимое имя слоя {layer!r}")
+        _caption(layer, "Имя слоя")
+        if layer.casefold() in names:
+            raise ErtError(f"form.layers: слой {layer!r} уже есть в форме")
+        names.add(layer.casefold())
+        frame[FRAME_LAYERS].append([layer, "0"])
+    if layers != old_layers:
+        changes.items.append({"control": None, "property": "layers", "from": old_layers, "to": layers})
+
+
+def _tab_module(module_text, tabs, layers):
+    from .form_tabs77 import build_module
+
+    if not tabs:
+        raise ErtError("form.tabs: нужен хотя бы один элемент")
+    captions = set()
+    for number, tab in enumerate(tabs, start=1):
+        where = f"form.tabs[{number}]"
+        caption = tab["caption"]
+        if not caption.strip() or not caption.isprintable():
+            raise ErtError(f"{where}.caption: нужна непустая печатная подпись")
+        _caption(caption, where + ".caption")
+        if caption.strip().casefold() in captions:
+            raise ErtError(f"{where}.caption: повторная подпись вкладки {caption!r}")
+        captions.add(caption.strip().casefold())
+        visible = tab["layers"]
+        if not visible or len(set(visible)) != len(visible):
+            raise ErtError(f"{where}.layers: нужен непустой список слоёв без повторов")
+        for layer in visible:
+            if layer not in layers:
+                raise ErtError(f"{where}.layers: слоя {layer!r} нет в форме")
+            if not layer or "," in layer or layer != layer.strip() or not layer.isprintable():
+                raise ErtError(f"{where}.layers: имя слоя {layer!r} нельзя передать в ИспользоватьСлой")
+    return build_module(module_text, tabs)
+
+
 def _formula(value, kind, where, changes):
     """A formula the class takes: a call Имя(…) of a module procedure or a platform function."""
     if kind not in FORMULAS:
@@ -459,7 +521,7 @@ def _geometry(item, width, height, where):
 def _new_type(item, kind, where, changes):
     """The checked data type of a new control: {kind, length, precision[, code, object_id, object]} or None."""
     kinds = NEW_CLASSES[kind]["kinds"]
-    value = item.get("type", CHECKBOX_TYPE if kind == "CHECKBOX" else None)
+    value = item.get("type", DEFAULT_TYPES.get(kind))
     if value is None:
         return None
     if not kinds:
@@ -488,6 +550,8 @@ def _new_type(item, kind, where, changes):
     valid, rule = rules[value["kind"]]
     if kind == "CHECKBOX":
         valid, rule = (length, precision) == (1, 0), "флажок — число длины 1 без точности"
+    elif kind == "RADIO":
+        valid, rule = length >= 1 and precision == 0, "переключатель — целое число положительной длины"
     if not valid:
         raise ErtError(f"{where}: тип {value['kind']} длины {length} и точности {precision} не поддерживается "
                        f"({rule})")
@@ -648,9 +712,34 @@ def _numbered(records, pending, changes):
     return "kept" if keep else "replaced"
 
 
-# A rebuilt dialog: its text, the changes, what the ERT's copy of the metadata needs
-# ("kept" or "replaced" by the target's) and the kind fields (task 013).
-Rebuilt = collections.namedtuple("Rebuilt", "text changes ert_metadata kinds")
+# A rebuilt dialog and module, with the changes and the handling of reference kinds.
+Rebuilt = collections.namedtuple("Rebuilt", "text changes ert_metadata kinds module_text")
+
+
+def _expand_radios(items, existing):
+    """1C creates windows in reverse record order. The first option owns the field and WS_GROUP."""
+    expanded = []
+    for index, item in enumerate(items):
+        if index < existing or item["class"] != "RADIO":
+            if "options" in item:
+                raise ErtError("options задаётся только для новой группы RADIO")
+            expanded.append(item)
+            continue
+        if not item.get("identifier") or not item.get("options"):
+            raise ErtError("Новая группа RADIO требует identifier и options")
+        data_type = item.get("type", DEFAULT_TYPES["RADIO"])
+        if data_type["kind"] == "number" and data_type.get("length", 0) < len(str(len(item["options"]))):
+            raise ErtError("RADIO: длина числового реквизита недостаточна для номера варианта")
+        if "caption" in item or "id" in item:
+            raise ErtError("Группа RADIO получает подписи из options и ID по порядку")
+        if "y" not in item or "height" not in item:
+            raise ErtError("Группа RADIO требует координату y и высоту варианта height")
+        for position in reversed(range(len(item["options"]))):
+            expanded.append(dict(item, caption=item["options"][position],
+                                 y=item["y"] + position * item["height"],
+                                 identifier=item["identifier"] if position == 0 else "",
+                                 formula=item.get("formula", "") if position == 0 else ""))
+    return expanded
 
 
 def apply(text, description, module_text=None, metadata=None, template=None, context=None):
@@ -672,7 +761,12 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
     typed = description["schema_version"] >= 2
     changes = _Changes(module_text, metadata, template, context)
     form, old_form = description["form"], current["form"]
-    if form["layers"] != old_form["layers"]:
+    if "tabs" in form:
+        _tab_layers(frame, form, old_form["layers"], changes)
+        module_text = _tab_module(module_text, form["tabs"], form["layers"])
+        changes.module_text = module_text
+        changes.items.append({"control": None, "property": "tabs", "to": form["tabs"]})
+    elif form["layers"] != old_form["layers"]:
         raise ErtError("Изменение слоёв формы не поддерживается")
     for key, index in (("caption", FRAME_CAPTION), ("width", FRAME_WIDTH), ("height", FRAME_HEIGHT)):
         if form[key] != old_form[key]:
@@ -683,7 +777,8 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
             frame[index] = str(form[key])
             changes.items.append({"control": None, "property": key, "from": old_form[key], "to": form[key]})
     width, height = form["width"], form["height"]
-    records, items = section[1:], description["controls"]
+    records = section[1:]
+    items = _expand_radios(description["controls"], len(records))
     if len(items) < len(records):
         raise ErtError("Удаление элементов формы не поддерживается")
     placed = set()
@@ -738,8 +833,6 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
                            f"получено {item['id']}")
         stored.append(control_id)
         where = f"Новый элемент {control_id} ({kind})"
-        if kind == "COMBOBOX" and context is not None:
-            raise ErtError(f"{where}: создание COMBOBOX поддерживается только в форме ERT")
         required = ("x", "y", "width", "height") + NEW_CLASSES[kind]["required"]
         missing = [key for key in required if key not in item or item[key] == ""]
         if missing:
@@ -749,7 +842,10 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
         if data_type and data_type["kind"] == REFERENCE:
             record = _default(kind, "1350565888", data_type["code"], flags=REFERENCE_FLAGS[data_type["code"]])
         else:
-            record = list(DEFAULTS[kind, data_type and data_type["kind"]])
+            type_key = data_type["kind"] if data_type and data_type["kind"] != "undefined" else None
+            record = list(DEFAULTS[kind, type_key])
+        if kind == "RADIO" and item["identifier"]:
+            record[2] = "1342308361"  # BS_AUTORADIOBUTTON | WS_GROUP in the native template.
         record[CAPTION] = _caption(item.get("caption", ""), where)
         for key, index in GEOMETRY:
             record[index] = str(item[key])
@@ -805,7 +901,7 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
     _placement(current["controls"], [_control(record) for record in section[1:]], placed, _browser(tree))
     text = serialize_dialog(tree)
     return Rebuilt(text, changes.items, ert_metadata,
-                   kinds(text, template if ert_metadata == "kept" else metadata, metadata))
+                   kinds(text, template if ert_metadata == "kept" else metadata, metadata), module_text)
 
 
 def _record_type(code, length, precision, number, metadata):

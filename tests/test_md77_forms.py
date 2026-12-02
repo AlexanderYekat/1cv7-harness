@@ -112,6 +112,23 @@ class MdFormTests(unittest.TestCase):
         self.assertEqual((report["rebuilt"], report["changed_forms"], report["unchanged_forms"]), (False, [], 4))
         self.assertEqual((report["modules"]["files"], report["modules"]["forms"]), (len(MODULES), 3))
 
+    def test_tabs_on_an_existing_layer_rebuild_only_the_form_module(self):
+        description = self.description(ELEMENT_FORM)
+        description["form"]["tabs"] = [{"caption": "Главная", "layers": ["Основной"]}]
+        module_file = ELEMENT_FORM.replace(".json", ".1s")
+        source = 'Перем Счетчик;\r\nСчетчик = 1;\r\n'
+        report = self.build({ELEMENT_FORM: description, module_file: source})
+        output = self.root / "out1.MD"
+        original, changed = streams_of(self.md.read_bytes()), streams_of(output.read_bytes())
+        module_path = ELEMENT.removesuffix(ert.DIALOG_STREAM) + ert.MODULE_STREAM
+        self.assertEqual([path for path in changed if changed[path] != original[path]], [module_path])
+        module = ert.decompress_module(changed[module_path]).decode("cp1251")
+        self.assertTrue(module.startswith("Перем Счетчик;\r\nПроцедура ПриВыбореЗакладки"))
+        self.assertIn('Форма.Закладки.ДобавитьЗначение("Основной", "Главная");', module)
+        self.assertTrue(module.endswith("Счетчик = 1;\r\n"))
+        self.assertEqual([row["file"] for row in report["changed"]], [module_file])
+        self.assertEqual(report["changed_forms"][0]["changes"][0]["property"], "tabs")
+
     def test_a_changed_description_changes_only_its_dialog(self):
         button = added(**{"class": "BUTTON", "caption": "Проверка 77", "formula": "глОткрыть()"})
         report = self.build({PROCESSING_FORM: self.changed(PROCESSING_FORM, button),

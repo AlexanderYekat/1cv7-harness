@@ -153,7 +153,7 @@ class ChangeTests(unittest.TestCase):
             "перестановка": change(lambda d: d["controls"].reverse()),
             "смена ID": change(control(0, id=4999)),
             "ID/класса": change(control(2, **{"class": "1CEDIT"})),
-            "класса LISTBOX не поддерживается": change(new(**{"class": "LISTBOX"})),
+            "класса PICTURE не поддерживается": change(new(**{"class": "PICTURE"})),
             "только следующий по порядку 4155, получено 4152": change(new(id=4152)),
             "получено 5000": change(new(id=5000)),
             "не идут подряд": change(new(), text=DIALOG.replace('"4153"', '"4999"', 1)),
@@ -448,6 +448,51 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(old["Container.Contents"], new["Container.Contents"])
         self.assertEqual(old[ert.MODULE_STREAM], new[ert.MODULE_STREAM])
         self.assertEqual(first["form"]["changes"], [{"control": 4155, "added": "BUTTON"}])
+
+    def test_tabs_add_a_layer_and_preserve_the_open_handler(self):
+        def edit(description):
+            description["form"]["layers"].append("Детали")
+            description["form"]["tabs"] = [
+                {"caption": "Главная", "layers": ["Основной"]},
+                {"caption": 'Строки "А"', "layers": ["Детали"]},
+            ]
+            description["controls"][2]["layer"] = "Детали"
+
+        source = MODULE + "\r\nПроцедура ПриОткрытии()\r\n    Перем Значение;\r\n    Значение = 42;\r\nКонецПроцедуры\r\n"
+        self.source.write_bytes(source.encode("cp1251"))
+        output = self.root / "tabs.ert"
+        report = build(self.template, self.source, output, form=self.description(edit))
+        text = ert.extract_dialog(output)
+        self.assertEqual(form77.describe(text)["form"]["layers"], ["Основной", "Детали"])
+        self.assertEqual(records(text)[2][form77.LAYER], "Детали")
+        self.assertEqual(self.source.read_bytes(), source.encode("cp1251"))
+        module = ert.decompress_module(streams(output)[ert.MODULE_STREAM]).decode("cp1251")
+        self.assertIn('Форма.Закладки.ДобавитьЗначение("Детали", "Строки ""А""");', module)
+        self.assertIn("Перем Значение;\r\n    Форма.ИспользоватьЗакладки(1);", module)
+        self.assertIn('ИспользоватьСлой("Основной", 2);\r\n    Значение = 42;', module)
+        self.assertIn("Форма.ИспользоватьСлой(СлоиЗакладки, 2);", module)
+        self.assertEqual([change["property"] for change in report["form"]["changes"]], ["layers", "tabs", "layer"])
+
+    def test_tabs_reject_invalid_layers_captions_and_existing_tab_code(self):
+        description = described()
+        tab = {"caption": "Первая", "layers": ["Основной"]}
+        cases = [
+            ("хотя бы один", [], MODULE),
+            ("слоя 'Нет' нет", [dict(tab, layers=["Нет"])], MODULE),
+            ("без повторов", [dict(tab, layers=["Основной", "Основной"])], MODULE),
+            ("повторная подпись", [tab, dict(tab, caption="первая")], MODULE),
+            ("Windows-1251", [dict(tab, caption="😊")], MODULE),
+            ("уже управляет", [tab], "Procedure OnTabCtrlPosChanged(N, Value)\nEndProcedure\n"),
+            ("уже управляет", [tab], "Form.TabCtrlState(1);"),
+        ]
+        for error, tabs, module in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(ert.ErtError, error):
+                description["form"]["tabs"] = tabs
+                form77.rebuild(DIALOG, description, module)
+        description["form"]["tabs"] = [tab]
+        description["form"]["layers"].append("основной")
+        with self.assertRaisesRegex(ert.ErtError, "уже есть в форме"):
+            form77.rebuild(DIALOG, description, MODULE)
 
     def test_refused_form_publishes_nothing(self):
         form = self.description(lambda d: d["controls"].append(dict(BUTTON, formula="НетТакой()")))
