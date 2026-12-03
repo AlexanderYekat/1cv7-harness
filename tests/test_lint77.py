@@ -248,6 +248,29 @@ class IOTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(lint77.main([temp]), 2)
 
+    def test_include_masks_add_files_once_and_keep_explicit_inputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            for name in ('main.1s', 'part/mod.TXT', 'part/a.inc', 'part/readme.log',
+                         '.venv/m.txt', '.git/hidden.1s', 'part/__pycache__/other.inc'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            self.assertEqual(lint77.collect_paths([temp]), [root / 'main.1s'])
+            accepted = [root / name for name in ('main.1s', 'part/a.inc', 'part/mod.TXT', 'part/readme.log')]
+            inputs = [temp, str(root / 'part/mod.TXT'), str(root / 'part/readme.log')]
+            self.assertEqual(lint77.collect_paths(inputs, ['*.txt', 'm*.txt', '?.inc']), sorted(accepted, key=str))
+
+    def test_output_cannot_replace_source_found_by_mask(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'module.txt'
+            data = 'Сообщить(42);'.encode('cp1251')
+            path.write_bytes(data)
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(lint77.main([temp, '--include', '*.txt', '--output', str(path)]), 2)
+            self.assertIn('совпадает с исходником', stderr.getvalue())
+            self.assertEqual(path.read_bytes(), data)
+
 
 if __name__ == '__main__':
     unittest.main()

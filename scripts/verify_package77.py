@@ -83,7 +83,8 @@ def verify(args):
         wheel, = dist.glob("*.whl")
         with zipfile.ZipFile(wheel) as archive:
             names = archive.namelist()
-            for resource in ("lint77-builtins.json", "lint77-globals.json", "catalog77.json", "project_headless77.1s",
+            for resource in ("lint77-builtins.json", "lint77-globals.json", "lint77-signatures.json",
+                             "catalog77.json", "project_headless77.1s",
                              "fixture_recipes/services.toml", "fixture_recipes/invoice.toml"):
                 assert "harness77/" + resource in names, resource
                 assert archive.read('harness77/' + resource) == (ROOT / 'src/harness77' / resource).read_bytes()

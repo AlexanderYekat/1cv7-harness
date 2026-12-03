@@ -313,6 +313,20 @@ class ConfigurationRunTests(unittest.TestCase):
         modules = {d["module"] for d in static["diagnostics"]}
         self.assertEqual(modules, {"TypedText/Transact_Number238/MD Programm text"})
 
+    def test_explicit_md_supplies_the_erts_global_procedure(self):
+        # The built MD exports a function with the same name. The ERT uses the explicit context.
+        override = self.root / "override.md"
+        override.write_bytes(md_bytes(modules={"TypedText/ModuleText_Number1":
+            "Перем глВерсия Экспорт;\r\nПроцедура Харнесс77Конфигурация() Экспорт\r\nКонецПроцедуры\r\n"}))
+        project = self.project()
+        with project.open("a", encoding="utf-8") as stream:
+            stream.write(f'[analysis]\nglobals = ["{override.as_posix()}"]\n')
+        static = self.stage(run(project, self.stand(), self.root / "runs"), "static")
+        self.assertEqual((static["status"], static["global_module"]), ("failed", "globals"))
+        self.assertEqual([(d["module"], d["rule"]) for d in static["diagnostics"]], [("", "L7722")])
+        context, = [r for r in static["checked_modules"] if r["role"] == "global_context"]
+        self.assertEqual((context["path"]["name"], context["context_rules"]), ("override.md", []))
+
     def test_an_unknown_module_file_blocks_before_1c(self):
         (self.modules / "Документ" / "Нет").mkdir()
         (self.modules / "Документ" / "Нет" / "Форма.1s").write_text("// x", encoding="utf-8")

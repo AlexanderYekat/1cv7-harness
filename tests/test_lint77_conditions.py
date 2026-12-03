@@ -32,13 +32,18 @@ class ConditionalTests(unittest.TestCase):
         self.assertEqual(findings("Если () Тогда\nКонецЕсли;\nThen"), [("L7715", 1, 9), ("L7715", 3, 1)])
         self.assertEqual(findings("If 1 Then\nElsIf // comment\n Then\nEndIf"), [("L7715", 3, 2)])
 
+    def test_empty_while_points_at_do_and_recovers(self):
+        text = "While // ignored\r\n () do\r\nEndDo;\r\nПока Цикл\r\nКонецЦикла;"
+        self.assertEqual(findings(text), [('L7715', 2, 5), ('L7715', 4, 6)])
+        self.assertEqual(findings("Пока 0 Цикл\nКонецЦикла;"), [])
+
     def test_statement_end_and_eof(self):
         self.assertEqual(findings("If 1; Then\nEndIf;\n  Если 1"), [
             ("L7715", 1, 1), ("L7715", 1, 7), ("L7715", 3, 3)])
 
     def test_valid_multiline_condition(self):
-        text = ('Если (Флаг И\r\n  // Тогда, Иначе, КонецЕсли\r\n  Объект.Тогда())\r\n'
-                ' Тогда\r\nИначеЕсли Не Флаг Тогда\r\nИначе\r\nКонецЕсли;')
+        text = ('Если ((Флаг <> 0) И\r\n  // Тогда, Иначе, КонецЕсли\r\n  (Объект.Тогда() = 1))\r\n'
+                ' Тогда\r\nИначеЕсли Не (Флаг = 0) Тогда\r\nИначе\r\nКонецЕсли;')
         self.assertEqual(findings(text), [])
 
     def test_keywords_in_literals_comments_and_members(self):
@@ -88,12 +93,34 @@ class ConditionalTests(unittest.TestCase):
         self.assertEqual(findings(nested), [("L7717", 1, nested.index("=1") + 1),
                                              ("L7717", 1, nested.index("=2") + 1)])
         # An operator in one argument cannot combine comparisons in another.
-        self.assertEqual(findings("If F(A=1, B And C) > 0 Then\nEndIf;"), [])
+        self.assertEqual(findings("If F(A=1, B And C) > 0 Then\nEndIf;"), [('L7717', 1, 11), ('L7717', 1, 17)])
+        self.assertEqual(findings("If F(A=1, (B=0) And (C=1)) > 0 Then\nEndIf;"), [])
 
     def test_unary_not_and_non_condition_text_do_not_trigger_the_rule(self):
         self.assertEqual(findings('Если НЕ (А = 1) Тогда\nСообщить("Если А=1 И Б=2 Тогда");'
                                   '\n// Если А=1 И Б=2 Тогда\nКонецЕсли;'), [])
         self.assertEqual(findings("Если (А = 1 И Б = 2] Тогда\nКонецЕсли;"), [])
+
+    def test_positions_for_negation_and_mixed_flag_operands(self):
+        for condition, marks in [('Not A <= 1', ['<=']), ('Flag And A = 1', ['Flag', '=']),
+                                 ('A = 1 Or Not Flag', ['=', 'Flag']), ('Not ((Flag))', ['Flag'])]:
+            with self.subTest(condition=condition):
+                line = f'If {condition} Then'
+                self.assertEqual(findings(line + '\nEndIf;'),
+                                 [('L7717', 1, line.index(mark) + 1) for mark in marks])
+
+    def test_platform_condition_matrix(self):
+        fixture = Path(__file__).parent / 'fixtures' / 'lint77' / 'conditions.json'
+        cases = json.loads(fixture.read_text(encoding='utf-8'))
+        # L7715 checks for an expression. A lone scalar has no logical operator for L7717 to check.
+        scalar_controls = {'Пока 0 Цикл', 'Если Ф77 Тогда'}
+        for header, compiles in cases.items():
+            with self.subTest(header=header):
+                end = 'КонецЦикла;' if header.startswith('Пока ') else 'КонецЕсли;'
+                expected = set() if compiles or header in scalar_controls else {
+                    'L7715' if header == 'Пока Цикл' else 'L7717'}
+                self.assertEqual({rule for rule, _, _ in findings(header + '\n' + end)}, expected)
+
 
 class CommandTests(unittest.TestCase):
     def cli(self, *args):
@@ -115,13 +142,21 @@ class CommandTests(unittest.TestCase):
 Пока А77 = 1 ИЛИ Б77 = 2 Цикл
     Прервать;
 КонецЦикла;
+Пока Цикл
+КонецЦикла;
+Если НЕ А77 = 1 Тогда
+КонецЕсли;
 '''
             fixed = (broken.replace('Если А77 = 1\n', 'Если А77 = 1 Тогда\n')
                      .replace('Иначе\nИначеЕсли', 'ИначеЕсли')
-                     .replace('А77 = 1 ИЛИ Б77 = 2', '(А77 = 1) ИЛИ (Б77 = 2)'))
+                     .replace('А77 = 1 ИЛИ Б77 = 2', '(А77 = 1) ИЛИ (Б77 = 2)')
+                     .replace('Пока Цикл', 'Пока 0 Цикл')
+                     .replace('НЕ А77 = 1', 'НЕ (А77 = 1)'))
             for source_text, expected_exit, expected in (
-                (broken, 1, [('L7715', 3, 1), ('L7716', 7, 1), ('L7717', 9, 10), ('L7717', 9, 22)]),
+                (broken, 1, [('L7715', 3, 1), ('L7716', 7, 1), ('L7717', 9, 10), ('L7717', 9, 22),
+                             ('L7715', 12, 6), ('L7717', 14, 13)]),
                 (fixed, 0, []),
+                (fixed.replace('Пока 0 Цикл', 'Пока 0 = 1 Цикл'), 0, []),
             ):
                 with self.subTest(expected_exit=expected_exit):
                     project = write_project(root, source_text=source_text)
@@ -135,7 +170,7 @@ class CommandTests(unittest.TestCase):
                     self.assertEqual((report['errors'], report['warnings']), (len(expected), 0))
 
                     run = self.cli('run', '--project', project, '--stand', stand, '--output-root', root / 'runs')
-                    self.assertEqual(run.returncode, expected_exit, run.stderr)
+                    self.assertEqual(run.returncode, expected_exit, run.stderr or run.stdout)
                     summary = json.loads(run.stdout)
                     result = json.loads((Path(summary['run_dir']) / 'run.json').read_text(encoding='utf-8'))
                     static = next(stage for stage in result['stages'] if stage['stage'] == 'static')

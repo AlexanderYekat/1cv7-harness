@@ -226,7 +226,8 @@ def module_text(case):
                            control=case.get("control", RETURN_42), body=case.get("body", ""))
 
 
-def project_text(template, deadline):
+def project_text(template, deadline, *, expect_value=None):
+    value_check = '' if expect_value is None else f'expect_value = {json.dumps(expect_value, ensure_ascii=False)}\n'
     return f"""schema_version = 1
 [project]
 id = "rule-probe"
@@ -238,7 +239,7 @@ encoding = "utf-8"
 name = "probe"
 command = "execute"
 expect = "passed"
-[deadlines]
+{value_check}[deadlines]
 open_timeout_s = 60
 calculation_timeout_s = {deadline}
 cancel_timeout_s = 15

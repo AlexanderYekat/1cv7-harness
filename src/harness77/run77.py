@@ -92,8 +92,9 @@ def _configuration_stage(project, stand, run_dir):
 
 
 def _static_stage(project, stand=None, configuration=None):
+    from .config77 import path_tag
     from .ert_module import CompoundFile, ErtError
-    from .lint77 import analyze, collect_paths, ert_dialog, lint_status, load_metadata, load_sources
+    from .lint77 import analyze, collect_paths, ert_dialog, lint_status, load_global_sources, load_metadata, load_sources
     from .lint77 import global_module as lint_global_module
     stage = Stage("static", required=True, scope=STAGE_SCOPES["static"])
     # The base the module runs on names the objects of L7712/L7713 (task 018): the
@@ -126,8 +127,7 @@ def _static_stage(project, stand=None, configuration=None):
         for source in sources:
             if source.metadata is None:
                 source.metadata = metadata
-        globals_sources = [s for path in project.globals
-                           for s in load_sources(Path(path), own_metadata_names=False)]
+        globals_sources = [s for path in dict.fromkeys(project.globals) for s in load_global_sources(Path(path))]
         # The global module of the base the module runs on, from the same 1Cv7.MD (task 022, the owner's
         # decision of 22.10.2026): with it the context of L7711 is complete — an undeclared read is an
         # error, as 1C does not compile the module. [analysis] globals with a 1Cv7.MD give their own.
@@ -150,8 +150,10 @@ def _static_stage(project, stand=None, configuration=None):
             built = load_sources(Path(configuration["path"]))
             changed = set(configuration["changed"])
             md_sources = [s for s in built if s.module in changed or s.is_global]
-            globals_sources += [s for s in built if s.is_global]
-            global_module = global_module or "configuration"
+            built_globals = [s for s in built if s.is_global]
+            if global_module is None and built_globals:
+                globals_sources += built_globals
+                global_module = "configuration"
         report = analyze(sources + list(md_sources), globals_sources, project.allow, project.strict)
         diagnostics, preexisting = report["diagnostics"], 0
         if configuration is not None:
@@ -160,8 +162,7 @@ def _static_stage(project, stand=None, configuration=None):
             if changed:
                 template = [s for s in load_sources(Path(configuration["template"]))
                             if s.module in changed or s.is_global]
-                before = analyze(template, base_globals + [s for s in template if s.is_global], project.allow,
-                                 project.strict)["diagnostics"]
+                before = analyze(template, base_globals, project.allow, project.strict)["diagnostics"]
             diagnostics, preexisting = _own_remarks(diagnostics, before, configuration, changed, md_sources, template)
     except (OSError, ValueError, ErtError) as error:
         return stage.finish(BLOCKED, reason=f"static_input_error: {type(error).__name__}: {error}")
@@ -169,6 +170,7 @@ def _static_stage(project, stand=None, configuration=None):
     skipped = report["skipped_checks"]
     status = lint_status(errors, skipped)
     return stage.finish(status, diagnostics=diagnostics, skipped_checks=skipped,
+                        checked_modules=[{**row, "path": path_tag(row["path"])} for row in report["checked_modules"]],
                         reason="Пропущена проверка неопределённых переменных (L7711)." if status == BLOCKED else None,
                         errors=errors, warnings=sum(row["severity"] == "warning" for row in diagnostics),
                         metadata=({"sha256": metadata.sha256, "configuration": metadata.configuration,
@@ -185,7 +187,7 @@ def _own_remarks(diagnostics, before, configuration, changed, built, template):
     Of the built configuration only the changed modules are this run's, and of them only what
     the template's same module did not have: a remark is its module, rule, message (without the
     hash of the metadata it names) and the text of its line, for the line numbers move with the
-    change. The global module is also its own context, so a changed one repeats a parse remark.
+    change.
     """
     import re
     from collections import Counter

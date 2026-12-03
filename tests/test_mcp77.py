@@ -198,6 +198,21 @@ class ServerProcessTests(unittest.TestCase):
         self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
         self.assertEqual(*same(result, cli(["lint", "--format=json", "--strict", str(good), str(bad)], self.root)))
 
+    def test_lint_includes_nested_text_module(self):
+        good_module(self.dir)
+        nested = self.dir / 'forms'
+        nested.mkdir()
+        bad = nested / 'bad.TXT'
+        bad.write_text('Пока Цикл\nКонецЦикла;', encoding='utf-8')
+        result = self.client.call("lint", {"paths": [str(self.dir)], "include": ["*.txt"]})
+        self.assertEqual(*same(result, cli(["lint", "--format=json", "--include=*.txt", str(self.dir)], self.root)))
+        self.assertEqual(result["structuredContent"]["exit_code"], 1)
+        report = result["structuredContent"]["stdout"]
+        self.assertEqual(report["modules"], 2)
+        issue, = report["diagnostics"]
+        self.assertEqual((Path(issue["path"]), issue["rule"], issue["line"], issue["column"]),
+                         (bad, 'L7715', 1, 6))
+
     def test_path_beginning_with_a_dash(self):
         name = f"-{self.dir.name}.txt"  # relative to the server's directory
         shutil.copyfile(P2, self.root / name)

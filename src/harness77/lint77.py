@@ -6,6 +6,7 @@ import argparse
 from collections import deque
 import contextlib
 from dataclasses import asdict, dataclass, field
+from fnmatch import fnmatchcase
 import json
 from importlib.resources import files
 import os
@@ -21,7 +22,7 @@ from .ert_module import (DIALOG_STREAM, CompoundFile, ErtError, decode_dialog, d
 from .moxcel77 import area_names, form_table, worksheets
 from .report77 import BLOCKED, FAILED, PASSED, exit_code
 
-VERSION = '0.10.0'
+VERSION = '0.12.0'
 LIMITATIONS = [
     'Частичный разбор языка; отсутствие диагностик не означает успешную компиляцию 1С.',
     'Имена встроенных функций и методов — из каталога платформы 7.70.027; неизвестные вызовы '
@@ -213,6 +214,7 @@ class Parsed:
     declarations: dict[int, tuple[int, Symbol]] = field(default_factory=dict)
     header_tokens: set[int] = field(default_factory=set)
     recovered_statement_starts: set[int] = field(default_factory=set)
+    standalone_calls: set[int] = field(default_factory=set)
     # Findings of L7712-L7714 left out under a Метаданные check; attributes L7714 compared (task 019).
     guarded: int = 0
     attributes_checked: int = 0
@@ -347,49 +349,66 @@ def split_arguments(tokens: list[Token], start: int, end: int) -> list[list[Toke
 
 
 @dataclass
-class _ComparisonLevel:
+class _ConditionLevel:
     closing: str
-    joined: bool = False
-    operand_has_comparison: bool = False
-    comparisons: list[Token] = field(default_factory=list)
+    operand_start: int
+    has_logical_operator: bool = False
+    comparison: Token | None = None
+    operands: list[Token] = field(default_factory=list)
+
+    def end_operand(self, parsed: Parsed, end: int):
+        if self.comparison is not None:
+            self.operands.append(self.comparison)
+            self.comparison = None
+        else:
+            start, stop = _ungroup(parsed, self.operand_start, end)
+            if stop == start + 1:
+                token = parsed.tokens[start]
+                if token.kind == 'id' and token.key not in KEYWORDS:
+                    self.operands.append(token)
+
+    def findings(self, parsed: Parsed, end: int) -> list[Token]:
+        if not self.has_logical_operator:
+            return []
+        self.end_operand(parsed, end)
+        return self.operands
 
 
-def _ungrouped_comparisons(tokens: list[Token]) -> list[Token]:
-    """Find comparisons joined by И/ИЛИ at the same bracket level and in the same argument."""
-    levels = [_ComparisonLevel('')]
+def _invalid_logical_operands(parsed: Parsed, start: int, end: int) -> list[Token]:
+    """Find bare flags and ungrouped comparisons in the same logical expression/argument."""
+    tokens = parsed.tokens
+    levels = [_ConditionLevel('', start)]
     findings = []
-    previous = ''
-    for token in tokens:
+    for index in range(start, end):
+        token = tokens[index]
         level = levels[-1]
         text = token.text
         if text in ('(', '['):
-            levels.append(_ComparisonLevel(')' if text == '(' else ']'))
+            levels.append(_ConditionLevel(')' if text == '(' else ']', index + 1))
         elif text in (')', ']', ','):
             if text != ',' and text != level.closing:
                 return []  # L7702 handles an unmatched delimiter.
-            if level.joined:
-                findings.extend(level.comparisons)
+            findings.extend(level.findings(parsed, index))
             if text == ',':
-                levels[-1] = _ComparisonLevel(level.closing)
+                levels[-1] = _ConditionLevel(level.closing, index + 1)
             else:
                 levels.pop()
-        elif token.kind == 'id' and previous != '.' and token.key in CONNECTIVES:
-            level.joined = True
-            level.operand_has_comparison = False
-        elif text in ('=', '<', '>') and not level.operand_has_comparison:
+        elif token.kind == 'id' and token.key in LOGICAL_OPERATORS and tokens[index - 1].text != '.':
+            if token.key in CONNECTIVES:
+                level.end_operand(parsed, index)
+            level.has_logical_operator = True
+            level.operand_start = index + 1
+        elif text in ('=', '<', '>') and level.comparison is None:
             # The lexer emits two punctuation tokens for <=, >= and <>.
-            level.comparisons.append(token)
-            level.operand_has_comparison = True
-        previous = text
+            level.comparison = token
     if len(levels) != 1:
         return []
-    if levels[0].joined:
-        findings.extend(levels[0].comparisons)
+    findings.extend(levels[0].findings(parsed, end))
     return findings
 
 
 def _check_condition_headers(parsed: Parsed):
-    """L7715: delimiters of Если/ИначеЕсли; L7717: comparisons in compound conditions."""
+    """Check header syntax (L7715) and operands of И, ИЛИ and НЕ (L7717)."""
     tokens = parsed.tokens
     head = None
 
@@ -403,16 +422,20 @@ def _check_condition_headers(parsed: Parsed):
             while_header = tokens[head].key in WHILE
             if key in (DO if while_header else THEN):
                 condition = tokens[head + 1:index]
-                if not while_header and not any(
+                if not any(
                     part.kind in ('id', 'number', 'string', 'date')
                     and (part.key not in LOGICAL_OPERATORS or (offset and condition[offset-1].text == '.'))
                     for offset, part in enumerate(condition)
                 ):
                     parsed.report(token, 'L7715', f'Перед {token.text} ожидается условие.')
                 else:
-                    for comparison in _ungrouped_comparisons(condition):
-                        parsed.report(comparison, 'L7717',
-                                      'Заключите сравнение в круглые скобки при соединении условий через И или ИЛИ.')
+                    for operand in _invalid_logical_operands(parsed, head + 1, index):
+                        if operand.kind == 'id':
+                            message = ('Для И, ИЛИ и НЕ требуется логическое выражение. '
+                                       f'Для числового флага используйте ({operand.text} <> 0).')
+                        else:
+                            message = 'Заключите сравнение в круглые скобки при использовании И, ИЛИ или НЕ.'
+                        parsed.report(operand, 'L7717', message)
                 head = None
                 continue
             # Line endings and comments do not terminate a condition.
@@ -520,6 +543,8 @@ def _check_statement_expressions(parsed: Parsed):
             kind, at_start = None, key not in ELSIF
         elif at_start:
             kind, value_start = _statement_head(parsed, index)
+            if kind == 'call' and parsed.pairs.get(index + 1) == value_start - 1:
+                parsed.standalone_calls.add(index)
             at_start = False
 
         if token.text in ('(', '['):
@@ -641,6 +666,13 @@ def parse(source: Source) -> Parsed:
         elif key in ('прервать', 'break', 'продолжить', 'continue'):
             if not any(block.kind == 'loop' for block in blocks):
                 result.report(token, 'L7703', f'{token.text} вне цикла.')
+        elif key in RETURN and blocks:
+            following = tokens[i+1] if i+1 < len(tokens) else None
+            has_value = following is not None and following.text != ';' and following.key not in STATEMENT_END
+            if blocks[0].kind == 'procedure' and has_value:
+                result.report(token, 'L7722', 'Процедура не может возвращать значение.')
+            elif blocks[0].kind == 'function' and not has_value:
+                result.report(token, 'L7722', 'В операторе Возврат функции ожидается выражение.')
         elif (key in ('новый', 'new') and i+1 < len(tokens)
               and tokens[i+1].kind == 'id' and tokens[i+1].key not in KEYWORDS):
             result.report(token, 'L7707', 'Оператор Новый относится к 8.x; в 7.7 используется СоздатьОбъект().')
@@ -651,26 +683,78 @@ def parse(source: Source) -> Parsed:
     return result
 
 
+@dataclass(frozen=True)
+class BuiltinSignature:
+    counts: tuple[int, ...]
+    variadic: bool
+    procedure: bool
+
+    def accepts(self, count: int) -> bool:
+        return count >= self.counts[0] if self.variadic else count in self.counts
+
+    def expectation(self) -> str:
+        if self.variadic:
+            return f'не меньше {self.counts[0]}'
+        if len(self.counts) > 2 and self.counts[-1] - self.counts[0] + 1 == len(self.counts):
+            return f'от {self.counts[0]} до {self.counts[-1]}'
+        return ' или '.join(map(str, self.counts))
+
+
+def _builtin_signatures(items: list[dict]) -> dict[str, BuiltinSignature]:
+    corrections = json.loads(files('harness77').joinpath('lint77-signatures.json').read_text(encoding='utf-8'))
+    counts_by_name, english = {}, {}
+    for item in items:
+        if item['kind'] == 'global_function' and item.get('params'):
+            # The catalog records the conditional function "?" by title only.
+            name = item['name_ru'] or item['title_ru']
+            counts_by_name.setdefault(name, set()).update(item['params'])
+            english[name] = item['name_en']
+    english.update(corrections['english_overrides'])
+    result = {}
+    for name, counts in counts_by_name.items():
+        counts = corrections['arity_overrides'].get(name, counts)
+        fixed = tuple(sorted(n for n in counts if n is not None))
+        if fixed:
+            signature = BuiltinSignature(fixed, None in counts, name in corrections['procedures'])
+            for alias in (name, english[name]):
+                if alias:
+                    result[alias.casefold()] = signature
+    return result
+
+
 def check_calls(parsed: Parsed, globals_: dict[str, Symbol], builtins: set[str], strict=False):
     tokens = parsed.tokens
     visible = {**globals_, **parsed.symbols}
+    catalog = load_catalog()
     for i, token in enumerate(tokens[:-1]):
-        if (token.kind != 'id' or token.key in KEYWORDS or i in parsed.header_tokens
+        if ((token.kind != 'id' and token.text != '?') or token.key in KEYWORDS or i in parsed.header_tokens
                 or tokens[i+1].text != '(' or (i and tokens[i-1].text == '.')):
             continue
         symbol = visible.get(token.key)
-        if symbol:
+        signature = catalog.builtin_signatures.get(token.key)
+        if symbol or signature:
             end = parsed.pairs.get(i+1)
             if end is None:
                 continue
             args = split_arguments(tokens, i+2, end)
-            # Empty positional slots F(, X) are legal in 7.7.
-            missing = [n+1 for n, optional in enumerate(symbol.optional)
-                       if not optional and n >= len(args)]
-            if len(args) > len(symbol.optional) or missing:
-                detail = f'; отсутствуют обязательные аргументы {missing}' if missing else ''
-                parsed.report(token, 'L7705', f'{token.text}: передано {len(args)}, параметров '
-                              f'{len(symbol.optional)}{detail}.')
+            if symbol:
+                # User subroutines can take empty positional slots F(, X).
+                missing = [n+1 for n, optional in enumerate(symbol.optional)
+                           if not optional and n >= len(args)]
+                if len(args) > len(symbol.optional) or missing:
+                    detail = f'; отсутствуют обязательные аргументы {missing}' if missing else ''
+                    parsed.report(token, 'L7705', f'{token.text}: передано {len(args)}, параметров '
+                                  f'{len(symbol.optional)}{detail}.')
+                procedure = symbol.kind == 'procedure'
+            else:
+                if not signature.accepts(len(args)):
+                    parsed.report(token, 'L7721', f'{token.text}: передано аргументов {len(args)}, '
+                                  f'допустимо {signature.expectation()}.')
+                elif (token.key in catalog.reserved or token.text == '?') and not all(args):
+                    parsed.report(token, 'L7721', f'{token.text}: в пустой позиции аргумента требуется выражение.')
+                procedure = signature.procedure
+            if procedure and i not in parsed.standalone_calls:
+                parsed.report(token, 'L7722', f'Процедура {token.text} вызывается как функция.')
         elif token.key in builtins:
             continue
         elif token.key in KNOWN8:
@@ -698,6 +782,7 @@ class Catalog:
     object_attributes: dict[str, set[str]] = field(default_factory=dict)
     # TYPE_FUNCTIONS that are only global functions: X.СоздатьОбъект(…) is another base's (V77.CreateObject).
     global_type_functions: set[str] = field(default_factory=set)
+    builtin_signatures: dict[str, BuiltinSignature] = field(default_factory=dict)
 
 
 _CATALOG: Catalog | None = None
@@ -708,7 +793,8 @@ def load_catalog() -> Catalog:
     if _CATALOG is None:
         data = load_packaged()
         globals_ = json.loads(files('harness77').joinpath('lint77-globals.json').read_text(encoding='utf-8'))
-        calls, readable, limits = set(), {n.casefold() for n in globals_['names']}, {}
+        signatures = _builtin_signatures(data['items'])
+        calls, readable, limits = set(signatures), {n.casefold() for n in globals_['names']}, {}
         type_functions = {name.casefold(): name for name in TYPE_FUNCTIONS}
         object_attributes = {name: set() for name in CONTEXT_ATTRIBUTES}
         classes = {folder: name for name, folder in CONTEXT_ATTRIBUTES.items()}
@@ -718,7 +804,8 @@ def load_catalog() -> Catalog:
             if item['kind'] == 'attribute' and item['folder'] in classes:
                 object_attributes[classes[item['folder']]].update(names)
             if item['kind'] in ('global_function', 'method'):
-                calls.update(names)
+                if item['kind'] == 'method' or not item.get('params'):
+                    calls.update(names)
                 russian = type_functions.get((item['name_ru'] or '').casefold())
                 if russian:
                     type_functions.update(dict.fromkeys(names, russian))
@@ -735,7 +822,8 @@ def load_catalog() -> Catalog:
                       'globals_evidence': globals_['provenance']['evidence']}
         _CATALOG = Catalog({n.casefold() for n in data['reserved']['names']}, calls, readable, limits, provenance,
                            type_functions, object_attributes,
-                           {name for name, found in kinds.items() if found == {'global_function'}})
+                           {name for name, found in kinds.items() if found == {'global_function'}},
+                           signatures)
     return _CATALOG
 
 
@@ -1498,25 +1586,42 @@ def global_module(path: Path, *, data: bytes | None = None) -> Source | None:
                 text = zlib.decompress(compound.read_stream(entry), -15).decode('cp1251')
             except (zlib.error, UnicodeError) as exc:
                 raise ErtError(f'Не удалось прочитать глобальный модуль {path.name}: {exc}') from exc
-            return Source(str(path), module, text, True)
+            return Source(str(path), module, text, True, frozenset())
     return None
 
 
-def collect_paths(inputs: list[str]) -> list[Path]:
+def load_global_sources(path: Path) -> list[Source]:
+    suffix = path.suffix.casefold()
+    if suffix == '.md':
+        source = global_module(path)
+        if source is None:
+            raise ValueError(f'Глобальный модуль не найден: {path}')
+        return [source]
+    if suffix == '.ert':
+        raise ValueError('--globals принимает текст глобального модуля или MD, не ERT.')
+    return load_sources(path, own_metadata_names=False)
+
+
+def collect_paths(inputs: list[str], include=()) -> list[Path]:
+    """Collect explicit files and recursively add default extensions and matching basenames."""
     paths = set()
+    masks = [pattern.casefold() for pattern in include]
     for name in inputs:
         path = Path(name)
         if not path.exists():
             raise ValueError(f'Входной путь не существует: {path}')
         if path.is_dir():
             for item in path.rglob('*'):
-                # .txt and .md must be specified explicitly: they can contain prose.
-                if (item.is_file() and item.suffix.casefold() in ('.1s', '.bsl', '.ert')
+                matches = item.suffix.casefold() in ('.1s', '.bsl', '.ert') or any(
+                    fnmatchcase(item.name.casefold(), mask) for mask in masks)
+                if (matches and item.is_file()
                         and not any(p in ('.git', '.venv', '__pycache__') for p in item.relative_to(path).parts)):
                     paths.add(item.resolve())
         else:
             paths.add(path.resolve())
     if not paths:
+        if masks:
+            raise ValueError('Не найдено исходных файлов со стандартными расширениями или по указанным маскам.')
         raise ValueError('Не найдено исходных файлов (.1s, .bsl, .ert); TXT и MD укажите явно.')
     return sorted(paths, key=str)
 
@@ -1554,6 +1659,18 @@ def lint_status(errors, skipped_checks):
     return BLOCKED if skipped_checks else PASSED
 
 
+def _checked_module(source: Source, role: str, global_module: str | None) -> dict:
+    rules = []
+    if role == 'input':
+        if source.dialog is not None:
+            rules.append('L7711')
+        if source.metadata is not None:
+            rules.extend(('L7712', 'L7713', 'L7714'))
+    return {'path': source.path, 'module': source.module, 'role': role,
+            'dialog': source.dialog is not None, 'global_module': global_module,
+            'metadata': source.metadata is not None, 'context_rules': rules}
+
+
 def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
             attribute_sites: dict[tuple[str, str, str], set[AttributeSite]] | None = None) -> dict:
     """Optionally collect L7714 sites for selected (class, folded object, folded member) keys."""
@@ -1562,9 +1679,10 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
     # A local form's exported function is NOT a global function of the infobase.
     external_symbols = {}
     own_globals = {}
-    for item in external + [item for item in parsed if item.source.is_global]:
-        globals_ = (external_symbols if item in external
-                    else own_globals.setdefault(item.source.path, {}))
+    symbol_sources = [(item, external_symbols) for item in external]
+    symbol_sources.extend((item, own_globals.setdefault(item.source.path, {}))
+                          for item in parsed if item.source.is_global)
+    for item, globals_ in symbol_sources:
         for key, symbol in item.symbols.items():
             if symbol.exported and not symbol.forward:
                 if key in globals_ and globals_[key] != symbol:
@@ -1572,30 +1690,38 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
                 globals_[key] = symbol
     catalog = load_catalog()
     builtins = load_builtins() | catalog.calls | {name.casefold() for name in allow}
-    global_vars = set().union(*(exported_variables(item) for item in external
-                                + [item for item in parsed if item.source.is_global]))
+    global_vars = set().union(*(exported_variables(item) for item in external))
+    own_global_vars = {item.source.path: exported_variables(item) for item in parsed if item.source.is_global}
     known = catalog.readable | global_vars | set(external_symbols) | {name.casefold() for name in allow}
     # The global module of a configuration (task 022): of a 1Cv7.MD given as the global context, or the
     # module's own 1Cv7.MD. With it and the module's dialog or object the context of L7711 is complete.
-    configuration_globals = any(item.source.is_global for item in external)
-    own_global_paths = {item.source.path for item in parsed if item.source.is_global}
+    external_context = ('configuration' if any(item.source.is_global for item in external)
+                        else 'text' if external else None)
     diagnostics = []
+    checked = {}
     # Context that failed to parse must not silently produce a clean result.
-    for item in external:
+    input_keys = {(item.source.path, item.source.module) for item in parsed}
+    context_only = [item for item in external if (item.source.path, item.source.module) not in input_keys]
+    for item in context_only:
         diagnostics.extend(item.diagnostics)
+        src = item.source
+        context = 'configuration' if src.is_global else 'text'
+        checked[src.path, src.module] = _checked_module(src, 'global_context', context)
     for item in parsed:
+        src = item.source
+        global_context = 'configuration' if src.path in own_global_vars else external_context
+        checked[src.path, src.module] = _checked_module(src, 'input', global_context)
         visible_globals = {**external_symbols, **own_globals.get(item.source.path, {})}
+        visible_names = known.union(visible_globals, own_global_vars.get(src.path, ()))
         own = visible_globals.keys() | item.symbols.keys()
         check_calls(item, visible_globals, builtins, strict)
         check_method_arity(item, catalog, strict)
         check_form_parameters(item, own)
         check_line_length(item)
-        complete = item.source.dialog is not None and (configuration_globals or item.source.path in own_global_paths)
-        check_declarations(item, catalog, known | set(visible_globals) | owner_names(item.source, catalog), strict,
-                           complete)
+        complete = src.dialog is not None and global_context == 'configuration'
+        check_declarations(item, catalog, visible_names | owner_names(src, catalog), strict, complete)
         check_metadata_names(item, catalog, own, strict)
-        check_attributes(item, catalog, own, known | set(visible_globals), strict,
-                         attribute_sites=attribute_sites)
+        check_attributes(item, catalog, own, visible_names, strict, attribute_sites=attribute_sites)
         diagnostics.extend(item.diagnostics)
     diagnostics.sort(key=lambda d: (d.path, d.module, d.line, d.column, d.rule))
     skipped_checks = [skipped_declaration_check(item.source) for item in parsed if item.source.dialog is None]
@@ -1607,7 +1733,8 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
             contexts.setdefault((public['path'], public['sha256']), public)
     return {'schema_version': 1, 'tool': 'lint77', 'version': VERSION,
             'status': lint_status(errors, skipped_checks), 'skipped_checks': skipped_checks,
-            'modules': len(parsed), 'global_context_modules': len(external),
+            'modules': len(parsed), 'global_context_modules': len(context_only),
+            'checked_modules': [checked[key] for key in sorted(checked)],
             'form_context_modules': len(parsed) - len(skipped_checks),
             'md_context_modules': sum(item.source.dialog is not None and Path(item.source.path).suffix.casefold() == '.md'
                                       for item in parsed),
@@ -1624,8 +1751,11 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('paths', nargs='+', help='Файлы TXT/1S/BSL/ERT/1Cv7.MD или каталоги исходников')
+    parser.add_argument('--include', action='append', default=[], metavar='MASK',
+                        help='При обходе каталогов добавлять файлы по маске имени, например "*.txt". Можно повторять.')
     parser.add_argument('--globals', action='append', default=[], metavar='FILE',
-                        help='Глобальный модуль (текст) или MD; только экспортные функции. Можно повторять.')
+                        help='Текст глобального модуля или MD с экспортными процедурами, функциями и переменными. '
+                             'Можно повторять.')
     parser.add_argument('--allow', action='append', default=[], metavar='NAME',
                         help='Явно разрешить функцию внешнего контекста; можно повторять.')
     parser.add_argument('--dialog', type=Path, metavar='FORM.ert',
@@ -1639,13 +1769,13 @@ def main(argv=None) -> int:
     parser.add_argument('--version', action='version', version=VERSION)
     args = parser.parse_args(argv)
     try:
-        inputs = collect_paths(args.paths)
+        inputs = collect_paths(args.paths, args.include)
         contexts = [Path(name).resolve() for name in args.globals]
         if args.output:
             protected = inputs + contexts + ([args.dialog.resolve()] if args.dialog else []) + (
                 [args.metadata.resolve()] if args.metadata else []) + [
                 Path(__file__).resolve()] + [Path(__file__).with_name(name).resolve() for name in (
-                    'lint77-builtins.json', 'lint77-globals.json', 'catalog77.json')]
+                    'lint77-builtins.json', 'lint77-globals.json', 'lint77-signatures.json', 'catalog77.json')]
             if (args.output.resolve() in set(protected)
                     or (args.output.exists() and any(os.path.samefile(args.output, path) for path in protected))):
                 raise ValueError('Путь отчёта совпадает с исходником, контекстом или файлом инструмента.')
@@ -1660,24 +1790,20 @@ def main(argv=None) -> int:
             for source in sources:
                 if Path(source.path).suffix.casefold() != '.md':
                     source.metadata = metadata
-        global_sources = []
-        for path in contexts:
-            loaded = load_sources(path, own_metadata_names=False)
-            if path.suffix.casefold() == '.md':
-                loaded = [source for source in loaded if source.is_global]
-                if not loaded:
-                    raise ValueError(f'Глобальный модуль не найден: {path}')
-            elif path.suffix.casefold() == '.ert':
-                raise ValueError('--globals принимает текст глобального модуля или MD, не ERT.')
-            global_sources.extend(loaded)
-        # Supplying the analyzed MD as its own context is harmless, avoid duplicates.
-        own = {(source.path, source.module) for source in sources}
-        global_sources = [source for source in global_sources if (source.path, source.module) not in own]
+        global_sources = [s for path in dict.fromkeys(contexts) for s in load_global_sources(path)]
         report = analyze(sources, global_sources, args.allow, args.strict)
         if args.format == 'json':
             output = json.dumps(report, ensure_ascii=False, indent=2) + '\n'
         else:
             rows = []
+            global_labels = {None: 'нет', 'text': 'текст', 'configuration': 'из MD'}
+            for checked in report['checked_modules']:
+                module = f"::{checked['module']}" if checked['module'] else ''
+                role = 'исходник' if checked['role'] == 'input' else 'глобальный контекст'
+                rules = ', '.join(checked['context_rules']) or 'нет'
+                rows.append(f"{checked['path']}{module} [{role}]  диалог={'да' if checked['dialog'] else 'нет'}, "
+                            f"глобальный модуль={global_labels[checked['global_module']]}, "
+                            f"метаданные={'да' if checked['metadata'] else 'нет'}, проверки контекста={rules}")
             for d in report['diagnostics']:
                 module = f"::{d['module']}" if d['module'] else ''
                 rows.append(f"{d['path']}{module}:{d['line']}:{d['column']}: "
