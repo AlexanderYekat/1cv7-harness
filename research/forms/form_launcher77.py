@@ -1170,6 +1170,14 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
     def begin(self, form, inspection, step, control, ids, windows):
         """The action of a step with its last message pending: the Chain after its return or first window."""
         seen = form.top_windows()
+        if step["kind"] == "menu":
+            import button_menu77
+            record, pending = form.click_pending(inspection, control["id"])
+            chain = Chain(form, record, pending, seen, finish_click)
+            if pending is not None:
+                button_menu77.handle(form, step, record, pending, seen, ACTION_WAIT_S, self.stopped)
+                chain.wait()
+            return chain
         if step["kind"] == "close_form":
             from form_window77 import Pending
             record = dict(message="WM_CLOSE", hwnd=control["hwnd"], identity_rechecked=True, requested=True)
@@ -1223,6 +1231,9 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
                 chain.record["refused"] = "the new row did not open a focused catalog popup"
                 return
         frames = choice77.new_frames(windows, seen)
+        if step.get("opens") and len(frames) == 1 and frames[0]["text"] == step["opens"]:
+            chain.record["opened_frame"] = frames[0]
+            return
         if not frames:
             return
         import journal_basis77
@@ -1818,6 +1829,7 @@ class FormAdapter(launcher.Harness77Adapter):
         self.journal_form = None
         self.return_form = None
         self.children_form = None
+        self.initialize_print_directory = False
 
     def request_captures(self, requests):
         self.requests = capture_requests(requests)
@@ -1835,6 +1847,12 @@ class FormAdapter(launcher.Harness77Adapter):
             # A copy with the built configuration: a baseline names the stand base's (task 022).
             from shutdown77 import PINNED
             self.configuration = PINNED["1Cv7.MD"]
+            from harness77.basecopy77 import MARKER
+            marker = base / MARKER
+            if marker.is_file() and json.loads(marker.read_text(encoding="utf-8")).get("print_forms"):
+                from harness77.lint77 import exported_variables, global_module, parse
+                source = global_module(base / "1Cv7.MD")
+                self.initialize_print_directory = source is not None and "глкаталогпечформ" in exported_variables(parse(source))
         if name is not None:
             self.form = configuration_description(base / "1Cv7.MD", name, fixture=settings)
         caption = scenario77.direct_caption(self.parameters)
@@ -1894,6 +1912,9 @@ class FormAdapter(launcher.Harness77Adapter):
 
     def controller(self, parameters):
         text = controller_text(parameters, self.fixture_context)
+        if self.initialize_print_directory:
+            # The accounting registration ERT initializes this exported variable in its module body.
+            text += '\nглКаталогПечФорм = КаталогИБ() + "ExtForms\\PrnForms\\";\n'
         steps = scenario77.steps(parameters)
         if steps is None:
             return text
@@ -1965,7 +1986,7 @@ End If''')
                                   self.run_dir / "form", visual_probe=self.parameters.get("visual_probe") is True,
                                   captures=self.requests, configuration=self.configuration, steps=steps,
                                   show=steps is not None and (bool(description.get("browser"))
-                                                              or any(s["kind"] == "tab" for s in steps)),
+                                                              or any(s["kind"] in ("tab", "menu") for s in steps)),
                                   created_description=created_description,
                                   direct_existing=bool(scenario77.existing_document(self.parameters)))
             if getattr(self, 'children_form', None):

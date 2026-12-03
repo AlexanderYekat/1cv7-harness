@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "files": [
+    "forms/button_menu77.py",
     "forms/choice77.py",
     "forms/fixture77.py",
     "forms/form_launcher77.py",

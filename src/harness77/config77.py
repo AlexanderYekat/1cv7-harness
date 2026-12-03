@@ -103,7 +103,7 @@ def json_inputs(parameters, tests, base_dir, version):
                 raise ValueError('steps: нужен непустой JSON-массив непустых объектов')
             steps = json.loads(text)
             if not _parameter(steps):
-                raise ValueError('steps: значения полей должны быть скалярами (check_combo items — массив строк)')
+                raise ValueError('steps: значения полей должны быть скалярами (items в check_combo и menu — массив строк)')
             json.dumps(steps, allow_nan=False)
             effective['steps'] = steps
         for index, test in enumerate(tests):
@@ -190,6 +190,13 @@ def refresh_fixture_files(project):
 
 def refresh_project_files(project):
     project = refresh_fixture_files(project)
+    if project.print_forms:
+        from .print_forms77 import PrintForm
+        try:
+            forms = tuple(PrintForm.load(form.path, form.documents, form.title, form.button) for form in project.print_forms)
+        except (OSError, ValueError) as error:
+            raise InputFileError(f"configuration.print_forms: {error}") from error
+        project = replace(project, print_forms=forms)
     if not project.json_files:
         return project
     parameters, tests = dict(project.parameters), [dict(t) for t in project.tests]
@@ -234,7 +241,7 @@ def _parameter(value):
         return True
     return isinstance(value, list) and all(
         isinstance(item, SCALAR) or isinstance(item, dict) and all(
-            isinstance(v, SCALAR) or k == 'items' and 'check_combo' in item
+            isinstance(v, SCALAR) or k == 'items' and ('check_combo' in item or 'menu' in item)
             and isinstance(v, list) and len(v) <= 1000
             and all(isinstance(text, str) and len(text) <= 4096 and '\0' not in text for text in v)
             for k, v in item.items())
@@ -274,14 +281,21 @@ class ProjectProfile:
     keep_copy: bool = False
     fixture_files: tuple[FixtureFile, ...] = ()
     json_files: tuple[JsonFile, ...] = ()
+    print_forms: tuple = ()
+
+    @property
+    def uses_base_copy(self):
+        return self.configuration is not None or bool(self.print_forms)
 
     def public(self):
         return {"project_id": self.project_id, "profile": path_tag(self.path),
                 "template": path_tag(self.template), "source": path_tag(self.source),
                 "form": path_tag(self.form) if self.form is not None else None,
                 "metadata": path_tag(self.metadata) if self.metadata is not None else None,
-                "configuration": ({"modules": path_tag(self.configuration), "keep_copy": self.keep_copy}
-                                  if self.configuration is not None else None),
+                "configuration": ({"modules": path_tag(self.configuration) if self.configuration else None,
+                                   "keep_copy": self.keep_copy,
+                                   **({"print_forms": [form.public() for form in self.print_forms]} if self.print_forms else {})}
+                                  if self.uses_base_copy else None),
                 "encoding": self.encoding, "legacy_normalize": self.legacy_normalize,
                 "analysis": {"globals": [path_tag(p) for p in self.globals],
                              "allow": list(self.allow), "strict": self.strict},
@@ -384,11 +398,20 @@ def load_project(path) -> ProjectProfile:
         except VisualError as error:
             raise ConfigError(f"{path}: {error}") from None
     configuration = data.get("configuration")
+    print_forms = ()
     if configuration is not None:
-        if not isinstance(configuration, dict) or set(configuration) - {"modules", "keep_copy"}:
-            raise ConfigError(f"{path}: [configuration] допускает только modules и keep_copy")
+        if not isinstance(configuration, dict) or set(configuration) - {"modules", "keep_copy", "print_forms"}:
+            raise ConfigError(f"{path}: [configuration] допускает modules, keep_copy и print_forms")
         if not isinstance(configuration.get("keep_copy", False), bool):
             raise ConfigError(f"{path}: configuration.keep_copy — логическое значение")
+        if "print_forms" in configuration:
+            from .print_forms77 import profile_forms
+            try:
+                print_forms = profile_forms(configuration["print_forms"], base_dir)
+            except (OSError, ValueError) as error:
+                raise ConfigError(f"{path}: configuration.print_forms: {error}") from error
+        if not print_forms and "modules" not in configuration:
+            raise ConfigError(f"{path}: [configuration] требует modules или непустой print_forms")
     return ProjectProfile(
         path=path, project_id=str(_require(project, "id", "project")),
         template=_resolve(base_dir, _require(build, "template", "build"), "build.template"),
@@ -401,9 +424,10 @@ def load_project(path) -> ProjectProfile:
         tests=tuple(tests), deadlines_raw=dict(data.get("deadlines", {})), parameters=dict(parameters),
         form=_resolve(base_dir, build["form"], "build.form") if "form" in build else None, visual=visual,
         metadata=_resolve(base_dir, build["metadata"], "build.metadata") if "metadata" in build else None,
-        configuration=(_resolve(base_dir, _require(configuration, "modules", "configuration"), "configuration.modules")
-                       if configuration is not None else None),
-        keep_copy=bool((configuration or {}).get("keep_copy", False)), fixture_files=fixture_files, json_files=json_files)
+        configuration=(_resolve(base_dir, configuration["modules"], "configuration.modules")
+                       if configuration and "modules" in configuration else None),
+        keep_copy=bool((configuration or {}).get("keep_copy", False)), fixture_files=fixture_files, json_files=json_files,
+        print_forms=print_forms)
 
 
 def load_stand(path) -> StandProfile:

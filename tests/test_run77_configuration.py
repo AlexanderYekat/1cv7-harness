@@ -267,6 +267,27 @@ class ConfigurationRunTests(unittest.TestCase):
     def stage(self, report, name):
         return next(s for s in report["stages"] if s["stage"] == name)
 
+    def test_print_form_only_run_stages_a_pair_even_when_extforms_is_excluded(self):
+        project = write_project(self.root / "print-project")
+        project.write_text(project.read_text("utf-8") + '''
+[configuration]
+keep_copy = true
+[[configuration.print_forms]]
+ert = "form.ert"
+documents = ["Документ.Выписка"]
+title = "Пробная форма"
+''', encoding="utf-8")
+        before = basecopy77.listing(self.base)
+        report = run(project, self.stand(), self.root / "runs")
+        self.assertEqual(report["status"], "passed")
+        copy = self.stage(report, "platform_check")["base_copy"]
+        self.assertEqual(copy["print_forms"][0]["objects"], ["Документ.Выписка"])
+        self.assertEqual(copy["source_md_sha256"], copy["md_sha256"])
+        folder = self.root / "harness77-copy" / "ExtForms" / "PrnForms"
+        self.assertEqual((folder / "form.ert").read_bytes(), (project.parent / "form.ert").read_bytes())
+        self.assertIn("Название=Пробная форма", (folder / "form.efd").read_text("cp1251"))
+        self.assertEqual(basecopy77.listing(self.base), before)
+
     def test_changed_global_module_runs_on_a_removed_copy(self):
         before = basecopy77.listing(self.base)
         report = run(self.project(), self.stand(), self.root / "runs")

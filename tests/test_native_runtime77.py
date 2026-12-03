@@ -38,7 +38,7 @@ class RuntimeTests(unittest.TestCase):
         modules = set(sys.modules)
         with patch.object(subprocess, 'Popen', side_effect=AssertionError('launch')):
             result = self.inspect()
-        self.assertEqual(result['files_checked'], 33)
+        self.assertEqual(result['files_checked'], 34)
         self.assertEqual(result['runtime_version'], __version__)
         self.assertEqual(set(sys.modules), modules)
         self.assertEqual(before, {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.root.rglob('*') if p.is_file()})
@@ -84,7 +84,7 @@ class RuntimeTests(unittest.TestCase):
         cache = self.root / 'forms/__pycache__'
         cache.mkdir()
         (cache / 'fixture77.cpython-313.pyc').write_bytes(b'installer generated')
-        self.assertEqual(self.inspect()['files_checked'], 33)
+        self.assertEqual(self.inspect()['files_checked'], 34)
 
     def test_launcher_selection_preserves_explicit_launcher_arguments(self):
         stand = types.SimpleNamespace(extra={'launcher': 'C:/custom/launcher.py'})

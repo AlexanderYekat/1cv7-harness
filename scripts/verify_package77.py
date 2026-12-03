@@ -109,7 +109,7 @@ def verify(args):
             "import sys, pathlib, json, importlib.metadata as m; import harness77; "
             "from harness77.lint77 import load_builtins, load_catalog; "
             "from harness77.native_runtime77 import inspect_runtime; "
-            "assert inspect_runtime('forms')['files_checked'] == 33; "
+            "assert inspect_runtime('forms')['files_checked'] == 34; "
             "assert inspect_runtime('headless')['runtime_version'] == harness77.__version__; "
             "assert pathlib.Path(harness77.__file__).is_relative_to(pathlib.Path(sys.prefix)); "
             "assert len(load_builtins()) > 10; "

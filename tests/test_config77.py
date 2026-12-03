@@ -22,7 +22,7 @@ class ConfigTests(unittest.TestCase):
         profile.write_text(profile.read_text('utf-8').replace('schema_version = 1', 'schema_version = 4'), encoding='utf-8')
         self.assertEqual(load_project(profile).parameters['steps'], steps)
 
-    def test_only_check_combo_items_accepts_a_string_array_inside_a_step(self):
+    def test_combo_and_menu_items_accept_a_string_array_inside_a_step(self):
         from harness77.config77 import _parameter
         for value in (
             [{'input': 'X', 'items': ['a']}], [{'check_combo': 'X', 'other': ['a']}],
@@ -33,6 +33,8 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(value=str(value)[:60]):
                 self.assertFalse(_parameter(value))
         self.assertTrue(_parameter([{'check_combo': 'X', 'items': []}]))
+        self.assertTrue(_parameter([{'menu': 'Печать', 'items': ['М-2', 'М-2а']}]))
+        self.assertFalse(_parameter([{'menu': 'Печать', 'items': [2]}]))
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="harness77-cfg-")

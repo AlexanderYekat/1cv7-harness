@@ -273,7 +273,7 @@ def copy_paths(source, target):
     return source, target
 
 
-def copy(source, target, exclude=(), configuration=None, run_id=None):
+def copy(source, target, exclude=(), configuration=None, run_id=None, *, print_forms=()):
     """(evidence, listing of the source) of a fresh copy at target, its 1Cv7.MD the built one.
 
     The caller holds the lock of the path (acquire). The marker goes in first, so a copy
@@ -324,6 +324,10 @@ def copy(source, target, exclude=(), configuration=None, run_id=None):
         evidence["md_sha256"] = hashlib.sha256(data).hexdigest()
     else:
         evidence["md_sha256"] = evidence["source_md_sha256"]
+    if print_forms:
+        from .print_forms77 import register
+        evidence["print_forms"] = [register(target, form) for form in print_forms]
+        marker["print_forms"] = evidence["print_forms"]
     marker["complete"] = True
     (target / MARKER).write_text(json.dumps(marker, ensure_ascii=False), encoding="utf-8")
     evidence["seconds"] = round(time.monotonic() - started, 3)

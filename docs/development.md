@@ -18,7 +18,7 @@ python -m venv .venv
 wheel закреплённого setuptools через `pip download -r requirements-build.txt`.
 
 С задачи 092 штатный native runtime поставляется обычным wheel. Список
-`native_catalog77.json` объявляет его 33 исходных файла; NativeBuild копирует
+`native_catalog77.json` перечисляет исходные файлы runtime. NativeBuild копирует
 их в build/lib/harness77/_native и формирует манифест версии/SHA-256.
 Исходники остаются в research, производные копии не редактируются вручную.
 `verify_package77.py` проверяет сборку из sdist, точный состав и установку.

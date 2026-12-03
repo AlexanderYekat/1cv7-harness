@@ -116,9 +116,9 @@ def diagnose(project_path, stand_path, *, output_root=Path(".artifacts/runs"), w
                 info = inspect_runtime(stand.extra['runtime'])
                 add('stand.runtime', 'passed', 'runtime_verified', 'Нативный исполнитель проверен', **info)
             attempt('stand.runtime', runtime)
-            if project is not None and (project.configuration is None or stand.copy_path is None):
+            if project is not None and (not project.uses_base_copy or stand.copy_path is None):
                 add('runtime.copy', 'blocked', 'runtime_requires_copy',
-                    'Штатный исполнитель требует configuration.modules и зарегистрированный copy_path')
+                    'Штатный исполнитель требует configuration.modules или print_forms и зарегистрированный copy_path')
         else:
             file("stand.launcher", stand.extra.get("launcher"))
         for name in ("1Cv7.MD", "1Cv7.DD", "1CPP.dll", "FormEx.dll", "1SUSERS.DBF", "1SJOURN.DBF"):
@@ -149,7 +149,7 @@ def diagnose(project_path, stand_path, *, output_root=Path(".artifacts/runs"), w
             add("base.idle", "blocked" if locked else "passed", "base_busy_or_unreadable" if locked else "base_readable",
                 "Таблица заблокирована или недоступна" if locked else "Таблицы доступны для чтения", table=locked)
         attempt("base.idle", base_idle)
-        needs_copy = project is not None and project.configuration is not None
+        needs_copy = project is not None and project.uses_base_copy
         target = stand.copy_path if needs_copy else None
         if target is None:
             add("copy.path", "blocked" if needs_copy else "skipped",

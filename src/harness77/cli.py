@@ -13,7 +13,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness77", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("command", choices=("lint", "impact", "compiler-protocol", "extract", "build", "run", "run-diff",
-                                            "catalog", "form-extract", "triage", "visual", "mcp", "md-extract", "md-read",
+                                            "catalog", "form-extract", "form-menu", "print-form", "triage", "visual", "mcp", "md-extract", "md-read",
                                             "md-build", "suite",
                                             "doctor", "stand-init", "project-init", "fixture-render", "fixture-refresh",
                                             "fixture-recover", "connect"))
@@ -48,6 +48,10 @@ def main(argv=None):
         from .catalog77 import main as operation
     elif args.command == "form-extract":
         from .form77 import main as operation
+    elif args.command == "form-menu":
+        from .form_menu77 import main as operation
+    elif args.command == "print-form":
+        from .print_forms77 import main as operation
     elif args.command == "triage":
         from .triage77 import main as operation
     elif args.command == "visual":

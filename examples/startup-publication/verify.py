@@ -59,7 +59,7 @@ def main():
         fault=read(folder/'fault109.json') if (folder/'fault109.json').exists() else None
         old=row in record['old_controls']
         if fault:
-            assert fault['runtime']['files_checked']==33
+            assert fault['runtime']['files_checked'] == (33 if old else len(manifest['files']))
             if not old:
                 assert fault['runtime']['manifest_sha256']==digest((installed/'harness77/_native/manifest.json').read_bytes())
                 assert not fault['temporary_files']

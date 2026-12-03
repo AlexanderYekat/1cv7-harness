@@ -72,7 +72,13 @@ def _configuration_stage(project, stand, run_dir):
         pinned = stand.pinned.get("1Cv7.MD")
         if pinned is not None and sha256_file(template) != pinned:
             raise ErtError("1Cv7.MD базы стенда не совпадает с закреплённым хешем")
-        report = build(template, project.configuration, output)
+        if project.configuration is None:
+            # A print-form-only run uses the same verified copy with zero module edits.
+            from tempfile import TemporaryDirectory
+            with TemporaryDirectory(dir=output.parent) as empty:
+                report = build(template, empty, output)
+        else:
+            report = build(template, project.configuration, output)
     except (OSError, ValueError, ErtError) as error:
         return stage.finish(BLOCKED, reason=f"configuration_error: {type(error).__name__}: {error}"), None
     evidence = file_evidence(output, root=run_dir, complete=True, expected_sha256=report["output"]["sha256"])
@@ -403,6 +409,7 @@ def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, obs
         return _platform_run(stage, stand, built, run_id, run_dir, deadlines, clock, cancel, observe, project)
     import dataclasses
     from . import basecopy77
+    from .ert_module import ErtError
 
     def refused(reason, **details):
         return (stage.finish(BLOCKED, reason=f"base_copy_error: {reason}", platform_checked=False, **details),
@@ -434,8 +441,9 @@ def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, obs
         return refused(f"{type(error).__name__}: {error}")
     copy_details["lock"] = lock
     try:
-        copy, before = basecopy77.copy(source, target, stand.copy_exclude, configuration["path"], run_id)
-    except (OSError, basecopy77.BaseCopyError) as error:
+        copy, before = basecopy77.copy(source, target, stand.copy_exclude, configuration["path"], run_id,
+                                      print_forms=project.print_forms if project else ())
+    except (OSError, ValueError, ErtError, basecopy77.BaseCopyError) as error:
         try:
             removal = basecopy77.remove(target, run_id=run_id)
         finally:
@@ -604,14 +612,14 @@ def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, 
     static = _build = platform = tests = visual = configuration_stage = configuration = None
     platform_result = None
     try:
-        if project.configuration is not None:
+        if project.uses_base_copy:
             configuration_stage, configuration = _configuration_stage(project, stand, run_dir)
             report["platform"]["base_usage"] = "copy-per-run"
         static = _static_stage(project, stand, configuration)
         build_stage, built = _build_stage(project, run_dir, stand)
         _build = build_stage
         unbuilt = ("no ERT was built" if built is None else
-                   "no configuration was built" if project.configuration is not None and configuration is None
+                   "no configuration was built" if project.uses_base_copy and configuration is None
                    else None)
         if unbuilt:
             platform = Stage("platform_check", required=True, scope=STAGE_SCOPES["platform_check"]).finish(
