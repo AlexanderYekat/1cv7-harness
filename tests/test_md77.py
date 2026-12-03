@@ -6,6 +6,8 @@ native acceptance of the built configuration is docs/tasks/021-md-modules-accept
 
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -95,6 +97,37 @@ class Md77Tests(unittest.TestCase):
         self.assertEqual((folder / "Документ" / "Выписка" / "Форма.1s").read_bytes(),
                          MODULES["Document/Document_Number238/WorkBook"].encode("utf-8"))
         self.assertEqual(index["md"]["configuration"], "Тестовая конфигурация")
+
+    def test_read_named_modules_matches_extraction_bytes(self):
+        before = self.md.read_bytes()
+        _, folder = self.extract()
+        for file, (_, owner, kind) in FILES.items():
+            if kind is None:
+                continue
+            address = f"{owner}.{kind}" if owner else kind
+            with self.subTest(address=address):
+                self.assertEqual(md77.read_module(self.md, address.lower()).encode("utf-8"),
+                                 (folder / file).read_bytes())
+        result = self.read_command("Документ.Выписка.МодульДокумента")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(result.stdout, (folder / "Документ/Выписка/МодульДокумента.1s").read_bytes())
+        self.assertEqual(self.md.read_bytes(), before)
+
+    def read_command(self, address):
+        return subprocess.run([sys.executable, "-B", "-m", "harness77", "md-read", str(self.md), address],
+                              capture_output=True, timeout=20)
+
+    def test_read_rejects_unknown_address_and_does_not_decode_other_streams(self):
+        other = "Report/Report_Number370/WorkBook/MD Programm text"
+        self.md.write_bytes(md_bytes(extra={other: b"not a compressed module"}))
+        with self.assertRaises(ert.ErtError):
+            self.extract()
+        self.assertEqual(md77.read_module(self.md, "ГлобальныйМодуль"), MODULES["TypedText/ModuleText_Number1"])
+        result = self.read_command("Документ.Отсутствует.МодульДокумента")
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertIn("не найден", result.stderr.decode("utf-8"))
+        with self.assertRaisesRegex(ert.ErtError, "имя модуля через точку"):
+            md77.read_module(self.md, "Документ/Выписка")
 
     def test_build_without_changes_is_the_template(self):
         _, folder = self.extract()
@@ -190,6 +223,8 @@ class Md77Tests(unittest.TestCase):
         self.md.write_bytes(md_bytes(text, modules))
         with self.assertRaisesRegex(ert.ErtError, "один файл"):
             self.extract()
+        with self.assertRaisesRegex(ert.ErtError, "неоднозначно"):
+            md77.read_module(self.md, "Справочник.Контрагенты.ФормаСписка.Ф")
         self.assertFalse((self.root / "modules").exists())
 
     def test_modules_as_1c_names_them_in_a_compile_error(self):

@@ -13,7 +13,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness77", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("command", choices=("lint", "impact", "compiler-protocol", "extract", "build", "run", "catalog",
-                                            "form-extract", "triage", "visual", "mcp", "md-extract", "md-build", "suite",
+                                            "form-extract", "triage", "visual", "mcp", "md-extract", "md-read", "md-build", "suite",
                                             "doctor", "stand-init", "project-init", "fixture-render", "fixture-refresh",
                                             "fixture-recover", "connect"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -51,7 +51,7 @@ def main(argv=None):
         from .visual77 import main as operation
     elif args.command == "mcp":
         from .mcp77 import main as operation
-    elif args.command in ("md-extract", "md-build"):
+    elif args.command in ("md-extract", "md-read", "md-build"):
         from .md77 import main as md_main
         return md_main(args.command, args.arguments)
     else:

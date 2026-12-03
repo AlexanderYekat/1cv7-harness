@@ -114,28 +114,61 @@ def module_file(path, metadata):
     return f"{cls}/{name}/{kind}{SUFFIX}", f"{cls}.{name}", kind
 
 
-def read_modules(compound, metadata):
-    """The modules of a 1Cv7.MD in directory order; refuses an unreadable one or a repeated file."""
+def _module_entries(compound, metadata):
     paths = cfb_paths(compound)
-    modules, seen = [], {}
     for entry in compound.directory_entries:
         if entry.object_type != 2 or entry.name != MODULE_STREAM or entry.entry_id not in paths:
             continue
         path = paths[entry.entry_id]
         named = module_file(path, metadata)
-        if named is None:
-            continue
-        raw = decompress_module(compound.read_stream(entry))
-        try:
-            raw.decode("cp1251")
-        except UnicodeDecodeError as error:
-            raise ErtError(f"Модуль {path} не декодируется как Windows-1251: {error}") from None
+        if named is not None:
+            yield entry, path, named
+
+
+def _module_bytes(compound, entry, path):
+    raw = decompress_module(compound.read_stream(entry))
+    try:
+        raw.decode("cp1251")
+    except UnicodeDecodeError as error:
+        raise ErtError(f"Модуль {path} не декодируется как Windows-1251: {error}") from None
+    return raw
+
+
+def read_modules(compound, metadata):
+    """The modules of a 1Cv7.MD in directory order; refuses an unreadable one or a repeated file."""
+    modules, seen = [], {}
+    for entry, path, named in _module_entries(compound, metadata):
+        raw = _module_bytes(compound, entry, path)
         file, owner, kind = named
         if file.casefold() in seen:
             raise ErtError(f"Модули {seen[file.casefold()]} и {path} получили один файл {file}")
         seen[file.casefold()] = path
         modules.append(Module(file, path, entry.entry_id, owner, kind, raw))
     return modules
+
+
+def read_module(md, address):
+    """Read one named module from the same layout as md-extract."""
+    if not all(IDENTIFIER.fullmatch(part) for part in address.split(".")):
+        raise ErtError(f"Ожидается имя модуля через точку: {address}")
+    wanted = address.casefold()
+    md, data = _input(md)
+    metadata = Metadata(data, md)
+    compound = CompoundFile(data)
+    matches = []
+    for entry, path, (_, owner, kind) in _module_entries(compound, metadata):
+        if kind is None:
+            continue
+        logical_name = f"{owner}.{kind}" if owner else kind
+        if logical_name.casefold() == wanted:
+            matches.append((entry, path))
+    if not matches:
+        raise ErtError(f"Модуль {address} не найден в {md}")
+    if len(matches) != 1:
+        paths = ", ".join(path for _, path in matches)
+        raise ErtError(f"Имя модуля {address} неоднозначно: {paths}")
+    entry, path = matches[0]
+    return _module_bytes(compound, entry, path).decode("cp1251")
 
 
 def read_forms(compound, metadata):
@@ -490,6 +523,18 @@ def configuration_diagnostics(entries, changed, texts=None):
 
 def main(command, argv):
     parser = argparse.ArgumentParser(prog=f"harness77 {command}", allow_abbrev=False)
+    if command == "md-read":
+        parser.add_argument("input", type=Path, help="1Cv7.MD")
+        parser.add_argument("address", help="Например, Документ.ОказаниеУслуг.МодульДокумента")
+        args = parser.parse_args(argv)
+        try:
+            text = read_module(args.input, args.address)
+        except (OSError, ValueError, ErtError, struct.error, RuntimeError) as exc:
+            print(f"md-read: {exc}", file=sys.stderr)
+            return 2
+        # Keep CRLF and the final line exactly as they are in the module.
+        sys.stdout.buffer.write(text.encode("utf-8"))
+        return 0
     if command == "md-build":
         parser.add_argument("--template", required=True, type=Path, help="1Cv7.MD-шаблон (база стенда)")
         parser.add_argument("--modules", required=True, type=Path,
