@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,78 @@ class ConnectTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.attach()
         self.assertEqual(before, self.snapshot())
+
+    def test_lint_binding_in_a_clean_copy_uses_its_own_input_and_wheel(self):
+        name = Path('Исходники') / 'Расчёт суммы.1s'
+        target = self.project / name
+        target.parent.mkdir()
+        target.write_text('А77 = 1;', encoding='utf-8')
+        # A static connection also works in a repository with unrelated TOML.
+        (self.project / 'other.toml').write_bytes(b'not valid toml')
+        self.assertTrue(self.attach(lint=name, bundle=True)['changed'])
+        before = self.snapshot()
+        self.assertFalse(self.attach(lint=target, bundle=True)['changed'])
+        self.assertEqual(before, self.snapshot())
+        self.assertIn('lint --format json --output .harness77/results/lint.json',
+                      (self.project / 'AGENTS.md').read_text(encoding='utf-8'))
+        copy = self.root / 'чистая копия'
+        shutil.copytree(self.project, copy)
+        self.wheel.unlink()
+        response = subprocess.run([sys.executable, '-I', copy / '.harness77/launch.py', 'status', '--format', 'json'],
+                                  cwd=self.root, capture_output=True, timeout=30)
+        self.assertEqual(response.returncode, 0, response.stderr)
+        status = json.loads(response.stdout)
+        self.assertEqual(status['bindings'], {'lint': str(copy / name)})
+        self.assertEqual((status['status'], status['source']), ('unprepared', 'bundled-wheel'))
+        self.assertIsNone(status['base'])
+        self.assertFalse((copy / '.harness77/cache').exists())
+
+    def test_lint_binding_rejects_missing_files_directories_and_explicit_profiles_before_writing(self):
+        target = self.project / 'модуль.1s'
+        target.touch()
+        before = self.snapshot()
+        for path in (self.project / 'missing.ert', self.project):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'lint input file'):
+                self.attach(lint=path)
+        for kind in ('project', 'stand', 'suite'):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, 'Choose --lint'):
+                self.attach(lint=target, **{kind: self.project / (kind + '.toml')})
+        self.assertEqual(before, self.snapshot())
+
+    def test_lint_launcher_passes_bound_file_options_and_exit_code(self):
+        target = self.project / 'Пример.1s'
+        target.touch()
+        self.attach(lint=target)
+        local = self.local()
+        installed = {'python': sys.executable, 'package': 'installed harness77'}
+        with patch.object(local, 'cached', return_value=installed), patch.object(launch.subprocess, 'call') as child:
+            for code in (0, 1, 2):
+                child.return_value = code
+                self.assertEqual(local.invoke(['lint', '--format', 'json']), (None, code))
+                self.assertEqual(child.call_args.args[0],
+                                 [sys.executable, '-I', '-B', '-m', 'harness77', 'lint', str(target), '--format', 'json'])
+                self.assertEqual(child.call_args.kwargs['cwd'], self.project)
+
+    def test_lint_only_refuses_other_operations_or_a_lost_input_before_package_selection(self):
+        target = self.project / 'Проверка.ert'
+        target.touch()
+        self.attach(lint=target)
+        local = self.local()
+        with patch.object(local, 'select', side_effect=AssertionError('must not acquire a package')):
+            for operation in ('doctor', 'run', 'suite', 'mcp'):
+                with self.subTest(operation=operation), self.assertRaisesRegex(launch.ActivationError, 'static analysis'):
+                    local.invoke([operation])
+            self.config(bindings={'lint': '../Проверка.ert', 'stand': '../stand.toml'})
+            with self.assertRaisesRegex(launch.ActivationError, 'combined with profiles'):
+                local.invoke(['lint'])
+            self.config(bindings={'lint': '../Проверка.ert'})
+            target.unlink()
+            with self.assertRaisesRegex(launch.ActivationError, 'Missing bound lint input'):
+                local.invoke(['lint'])
+            local.marker.unlink()
+            local.config_path.unlink()
+            result, code = local.invoke(['lint'])
+            self.assertEqual((result['status'], code), ('disabled', 2))
 
     def test_edited_rule_and_configuration_are_never_overwritten(self):
         self.attach()

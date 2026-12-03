@@ -1,5 +1,23 @@
 # Проверки без 1С
 
+## Подключение одной ERT
+
+Из корня репозитория запустите проверку с локально собранным wheel. Для
+сравнения с опубликованной версией передайте её файл через `--previous-wheel`.
+В примере переменные содержат полные пути к двум wheel, каталог результата создаётся при запуске.
+
+```powershell
+python scripts/verify_static_connect77.py --wheel "$wheel" --previous-wheel "$previousWheel" --output .artifacts/static-connect
+```
+
+Проверка использует Python 3.11 или новее с pip и Git. Она собирает две версии
+контрольной ERT, подключает локальный пакет и клонирует проект без кеша.
+Команда из `AGENTS.md` должна найти L7718 в строке 2, столбце 9, а после
+исправления дважды пройти. В `verification.json` сохраняются ревизии, SHA-256
+поставки и входов, коды выхода и имена трёх отчётов. [Скрипт проверки](../scripts/verify_static_connect77.py).
+
+## Проверки прикладных сценариев и стенда
+
 Задача 097: `test_application_suite77.py` запускает настоящий CLI suite и
 stdio MCP на simulation-стенде. Проверяются два точных расхождения в
 suite.problems/JUnit, failed/1 с isError=false, blocked/2 с isError=true,

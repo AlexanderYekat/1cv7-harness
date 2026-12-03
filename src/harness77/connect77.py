@@ -27,6 +27,22 @@ Check it before each new operation. Keep doctor, stand qualification, base-copy
 safety and failed/blocked diagnostics. Do not change global settings or skills.
 {END}
 '''
+LINT_RULE = f'''{START}
+## Статическая проверка 1С 7.7
+
+При наличии `harness77.txt` в корне проекта проверьте привязанный файл из этого каталога.
+
+```sh
+python .harness77/launch.py lint --format json --output .harness77/results/lint.json
+```
+
+Прочитайте `status` и `diagnostics` в `.harness77/results/lint.json`.
+Код 0 означает успешную проверку, 1 — ошибки в модуле, 2 — неполную проверку
+или отказ. При отказе до записи отчёта причина выводится в терминал.
+`python .harness77/launch.py status --format json` показывает выбранный файл
+в `bindings.lint`. Условия установки описаны в `.harness77/README.md`.
+{END}
+'''
 IGNORE = 'cache/\nresults/\n__pycache__/\nconnect.lock\n'
 
 
@@ -62,8 +78,31 @@ def discover(root, kind):
     return found[0] if found else None
 
 
+def connection_bindings(root, home, lint, project, stand, suite):
+    if lint is not None:
+        if any(value is not None for value in (project, stand, suite)):
+            raise ValueError('Choose --lint or the --project/--suite/--stand profiles')
+        target = root / lint
+        if not target.is_file():
+            raise ValueError('Missing lint input file: ' + str(target))
+        return {'lint': relative(target, home)}
+
+    bindings = {}
+    for kind, value in (('project', project), ('stand', stand), ('suite', suite)):
+        path = Path(value).resolve(strict=True) if value else discover(root, kind)
+        if path:
+            with path.open('rb') as stream:
+                data = tomllib.load(stream)
+            if kind not in data:
+                raise ValueError('Not a ' + kind + ' profile: ' + str(path))
+            bindings[kind] = relative(path, home)
+    if 'stand' not in bindings or not ({'project', 'suite'} & bindings.keys()):
+        raise ValueError('Bind existing project/suite and stand profiles, or use --lint FILE for static analysis')
+    return bindings
+
+
 def connect(directory, *, version=__version__, wheel=None, external_python=None, sha256=None,
-            url=None, bundle=False, project=None, stand=None, suite=None):
+            url=None, bundle=False, project=None, stand=None, suite=None, lint=None):
     root = Path(directory).resolve(strict=True)
     if not root.is_dir():
         raise ValueError('Project directory is required')
@@ -76,17 +115,7 @@ def connect(directory, *, version=__version__, wheel=None, external_python=None,
         raise ValueError('--bundle requires --wheel')
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('A concrete --version is required')
-    bindings = {}
-    for kind, value in (('project', project), ('stand', stand), ('suite', suite)):
-        path = Path(value).resolve(strict=True) if value else discover(root, kind)
-        if path:
-            with path.open('rb') as stream:
-                data = tomllib.load(stream)
-            if kind not in data:
-                raise ValueError('Not a ' + kind + ' profile: ' + str(path))
-            bindings[kind] = relative(path, home)
-    if 'stand' not in bindings or not ({'project', 'suite'} & bindings.keys()):
-        raise ValueError('Bind existing project/suite and stand profiles; use --project/--suite/--stand')
+    bindings = connection_bindings(root, home, lint, project, stand, suite)
     config = {'schema_version': 1, 'version': version, 'bindings': bindings,
               'wheel_name': f'harness77-{version}-py3-none-any.whl'}
     wheel_path = None
@@ -129,13 +158,14 @@ def connect(directory, *, version=__version__, wheel=None, external_python=None,
     text = (original or b'').decode('utf-8')
     if text.count(START) != text.count(END) or text.count(START) > 1:
         raise ValueError('Incompatible managed AGENTS.md block')
+    rule = LINT_RULE if 'lint' in bindings else RULE
     if START in text:
         begin, end = text.index(START), text.index(END) + len(END)
-        if begin > end or text[begin:end] != RULE.rstrip('\n'):
-            raise ValueError('Managed rule was edited; reconcile it explicitly before reconnecting')
+        if begin > end or text[begin:end] != rule.rstrip('\n'):
+            raise ValueError('Managed rule differs; reconcile it explicitly before reconnecting')
         new_agents = original
     else:
-        new_agents = (original or b'') + (b'\n\n' if original else b'') + RULE.encode('utf-8')
+        new_agents = (original or b'') + (b'\n\n' if original else b'') + rule.encode('utf-8')
     from importlib.resources import files
     payload = {'config.json': (json.dumps(config, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
                'launch.py': Path(launcher.__file__).read_bytes(), '.gitignore': IGNORE.encode(),
@@ -204,6 +234,8 @@ def main(argv=None):
     parser.add_argument('--sha256')
     parser.add_argument('--url')
     parser.add_argument('--bundle', action='store_true')
+    parser.add_argument('--lint', type=Path, metavar='FILE',
+                        help='Подключить статическую проверку файла. Относительный путь задаётся от --directory.')
     for kind in ('project', 'stand', 'suite'):
         parser.add_argument('--' + kind, type=Path)
     parser.add_argument('--format', choices=('text', 'json'), default='text')

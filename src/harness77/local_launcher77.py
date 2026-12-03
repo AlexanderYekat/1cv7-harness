@@ -140,6 +140,13 @@ class Local:
 
     def bindings(self):
         result = {key: str(self.path(value)) for key, value in self.data['bindings'].items()}
+        if 'lint' in result:
+            if result.keys() != {'lint'}:
+                raise ActivationError('A lint binding cannot be combined with profiles')
+            if not Path(result['lint']).is_file():
+                raise ActivationError('Missing bound lint input: ' + result['lint'])
+            self.base = self.backend = None
+            return result
         for key, value in result.items():
             if not Path(value).is_file():
                 raise ActivationError('Missing bound ' + key + ' profile: ' + value)
@@ -195,7 +202,7 @@ class Local:
             raise ActivationError('Cached wheel payload differs')
         return validate_install(python_at(self.cache / 'venv'), self.data['version'], files)
 
-    def status(self, prepare=False):
+    def status(self, prepare=False, *, operation=None):
         result = {'status': 'disabled', 'enabled': self.enabled(), 'ready': False,
                   'launch_performed': False, 'platform_checked': False}
         if not result['enabled']:
@@ -205,6 +212,9 @@ class Local:
         result.update(version=self.data['version'], sha256=self.data['sha256'])
         bindings = self.bindings()
         result.update(bindings=bindings, base=self.base, backend=self.backend)
+        lint_only = 'lint' in bindings
+        if lint_only and operation not in (None, 'lint'):
+            raise ActivationError('This project is connected for static analysis. Use the local lint command.')
         source, wheel = self.select()
         result.update(source=source, wheel=str(wheel) if wheel else None)
         if source == 'external-installed':
@@ -217,8 +227,10 @@ class Local:
                 files = wheel_files(self.cache / self.data['wheel_name'], self.data['version'], self.data['sha256'])
                 installed = self.cached(files)
         if installed:
+            reason = ('Ready to lint the bound file' if lint_only else
+                      'Integration ready; use doctor to check the native stand')
             result.update(status='ready', ready=True, python=installed['python'], package=installed['package'],
-                          reason='Integration ready; use doctor to check the native stand')
+                          reason=reason)
         else:
             result.update(status='unprepared', reason='Run prepare or an enabled harness command to install the pinned wheel')
         return result
@@ -280,14 +292,15 @@ class Local:
             lock.unlink()
 
     def invoke(self, argv):
-        status = self.status(prepare=True)
+        operation, *arguments = argv
+        status = self.status(prepare=True, operation=operation)
         if not status['enabled']:
             return status, 2
         if not self.enabled():
             raise ActivationError('Integration disabled before invocation')
         bindings = self.bindings()
-        operation = argv[0]
-        arguments = list(argv[1:])
+        if 'lint' in bindings:
+            arguments.insert(0, bindings['lint'])
         for key in ('project', 'stand') if operation in ('doctor', 'run') else ('suite', 'stand') if operation == 'suite' else ():
             if not any(a == '--' + key or a.startswith('--' + key + '=') for a in arguments):
                 if key not in bindings:

@@ -1,13 +1,35 @@
-# Локальное подключение harness77 (099)
+# Локальное подключение harness77
 
 Требуется Python >=3.11. Для подготовки wheel нужен pip >=22.3 в Python,
 которым запущен launcher (`python -m pip --version`). uv не требуется.
 Python, pip, 1С, компоненты и PATH автоматически не устанавливаются.
 
-Первичное подключение — явный вызов из установленного дистрибутива:
+## Проверка одного файла без стенда
+
+Из корня проекта укажите свою обработку и wheel с поддержкой `connect --lint`.
+Относительный путь к обработке отсчитывается от `--directory`.
 
 ```powershell
-python -m harness77 connect --directory C:/work/application --wheel C:/releases/harness77-0.7.0-py3-none-any.whl --bundle --format json
+python -m harness77 connect --directory . --lint "Обработки/Расчёт.ert" --wheel C:/work/dist/harness77-0.18.0-py3-none-any.whl --bundle
+python .harness77/launch.py lint --format json --output .harness77/results/lint.json
+```
+
+Включите обработку, `AGENTS.md`, `harness77.txt` и файлы подключения из
+`.harness77/` вместе с wheel в репозиторий. В чистом клоне достаточно второй
+команды. Она подготовит пакет из включённого wheel и проверит выбранный файл.
+Имя файла показывает `python .harness77/launch.py status --format json` в
+`bindings.lint`. Для этого режима доступны команды `status`, `prepare` и `lint`.
+
+В `.harness77/results/lint.json` поле `diagnostics` содержит правило, строку и
+столбец. Код выхода 0 соответствует `passed`, 1 — `failed`, 2 — неполной
+проверке или ошибке запуска. При отказе до записи отчёта причина видна в
+терминале. Для текстового модуля можно передать параметры линтера, например
+`--dialog Форма.ert`, чтобы задать контекст формы для L7711.
+
+## Подключение проекта со стендом
+
+```powershell
+python -m harness77 connect --directory C:/work/application --wheel C:/releases/harness77-0.18.0-py3-none-any.whl --bundle --format json
 ```
 
 Подключение сохраняет существующий AGENTS.md и добавляет отделённый блок;
