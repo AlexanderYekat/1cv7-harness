@@ -39,3 +39,18 @@ verifier, без checkout-импортов, готовой MD, извлечён�
 неизменность теста между четырьмя фазами, raw-протоколы UI, JSON с SHA-256,
 диагностики и сверка сохранности базы/реестра/процессов/копии/замка.
 Штатный runtime 0.5.0 использует прежние 33 нативных файла без изменений.
+
+По сохранённым отчётам команда `run-diff` сравнивает результаты самих
+прогонов. Из корня репозитория найдите отчёт каждой фазы в каталоге
+`.artifacts/s96-final-release`, созданном командой выше.
+
+```powershell
+function Get-PhaseReport($phase) {
+    (Get-ChildItem ".artifacts/s96-final-release/run-$phase/*/run.json" -File).FullName
+}
+harness77 run-diff (Get-PhaseReport baseline) (Get-PhaseReport regression) --test persisted-document-and-entries
+harness77 run-diff (Get-PhaseReport fixed) (Get-PhaseReport repeat-fixed) --test persisted-document-and-entries
+```
+
+Первая команда показывает две суммы проводок (30 → 10 и 40 → 20) и возвращает
+код 1. Вторая показывает 0 расхождений и возвращает код 0.

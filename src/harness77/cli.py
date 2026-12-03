@@ -12,8 +12,9 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="harness77", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("command", choices=("lint", "impact", "compiler-protocol", "extract", "build", "run", "catalog",
-                                            "form-extract", "triage", "visual", "mcp", "md-extract", "md-read", "md-build", "suite",
+    parser.add_argument("command", choices=("lint", "impact", "compiler-protocol", "extract", "build", "run", "run-diff",
+                                            "catalog", "form-extract", "triage", "visual", "mcp", "md-extract", "md-read",
+                                            "md-build", "suite",
                                             "doctor", "stand-init", "project-init", "fixture-render", "fixture-refresh",
                                             "fixture-recover", "connect"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -26,6 +27,8 @@ def main(argv=None):
         from .compiler_protocol77 import main as operation
     elif args.command == "run":
         from .run77 import main as operation
+    elif args.command == "run-diff":
+        from .run_diff77 import main as operation
     elif args.command == "suite":
         from .suite77 import main as operation
     elif args.command == "doctor":
