@@ -86,7 +86,10 @@ def verify(args):
             for resource in ("lint77-builtins.json", "lint77-globals.json", "lint77-signatures.json",
                              "catalog77.json", "project_headless77.1s",
                              "fixture_recipes/services.toml", "fixture_recipes/invoice.toml",
-                             "skills/harness77-posting-failure/SKILL.md"):
+                             "skills/harness77-posting-failure/SKILL.md", "readiness77_profile.json",
+                             "readiness77_templates/README.md", "readiness77_templates/portable-ci.yml",
+                             "readiness77_templates/application-project.toml", "readiness77_templates/application-ert.toml",
+                             "readiness77_templates/application-suite.toml", "readiness77_templates/measurement.toml"):
                 assert "harness77/" + resource in names, resource
                 assert archive.read('harness77/' + resource) == (ROOT / 'src/harness77' / resource).read_bytes()
             assert all(n.startswith("harness77/") or re.fullmatch(r'harness77-[^/]+\.dist-info/.*', n) for n in names)

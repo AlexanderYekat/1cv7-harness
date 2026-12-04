@@ -15,7 +15,7 @@ def main(argv=None):
     parser.add_argument("command", choices=("lint", "lsp", "references", "dependencies", "impact", "compiler-protocol", "extract", "build", "ert-diff",
                                             "run", "run-diff",
                                             "catalog", "form-extract", "form-menu", "print-form", "triage", "visual", "mcp", "md-extract", "md-read",
-                                            "md-build", "suite",
+                                            "md-build", "suite", "history", "handoff", "readiness",
                                             "doctor", "stand-init", "project-init", "fixture-render", "fixture-refresh",
                                             "fixture-recover", "connect"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -40,6 +40,12 @@ def main(argv=None):
         from .ert_diff77 import main as operation
     elif args.command == "suite":
         from .suite77 import main as operation
+    elif args.command == "history":
+        from .history77 import main as operation
+    elif args.command == "handoff":
+        from .handoff77 import main as operation
+    elif args.command == "readiness":
+        from .readiness77 import main as operation
     elif args.command == "doctor":
         from .doctor77 import main as operation
     elif args.command == "stand-init":

@@ -1,0 +1,16 @@
+# Profile of a headless external report check. See README.md for the inputs.
+schema_version = 4
+
+[project]
+id = "consumer-ert"
+
+[build]
+template = "report.ert"
+source = "test-module.1s"
+encoding = "utf-8"
+
+[[platform.tests]]
+name = "report-total"
+command = "execute"
+expect = "passed"
+expect_json_file = "expected.json"

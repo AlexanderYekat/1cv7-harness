@@ -1,0 +1,38 @@
+# Profile of a document posting check. See README.md for the required inputs.
+schema_version = 4
+
+[project]
+id = "consumer-document"
+
+[build]
+template = "controller-template.ert"
+source = "controller.1s"
+encoding = "utf-8"
+
+# The modules directory is for replacements on the stand copy. Add the
+# subject document's module here for the regression/fixed pair.
+[configuration]
+modules = "configuration"
+
+[platform.parameters]
+form_object = "Документ.ИмяДокумента"
+fixture_mode = "existing"
+fixture_setup_file = "fixture.1s"
+fixture_verify_file = "reader.1s"
+steps_file = "steps.json"
+
+[[platform.tests]]
+name = "open-fixture"
+command = "open"
+expect = "passed"
+
+[[platform.tests]]
+name = "run-posting-steps"
+command = "result"
+expect = "passed"
+
+[[platform.tests]]
+name = "verify-posting"
+command = "verify"
+expect = "passed"
+expect_json_file = "expected.json"

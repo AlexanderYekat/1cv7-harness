@@ -16,6 +16,7 @@ from . import __version__
 from .config77 import (ConfigError, _load_toml, _resolve, load_project, load_stand,
                        path_tag, resolve_deadlines, InputFileError)
 from .deadlines77 import DeadlineError
+from .history_inputs77 import revision
 from .progress77 import publish_suite_scenario
 from .report77 import BLOCKED, FAILED, PASSED, SKIPPED, atomic_json, exit_code, file_evidence
 from . import run77
@@ -268,13 +269,20 @@ def _problems(stages):
 
 
 def execute(suite, stand, *, output_root, suite_id=None, overrides=None, cancel=None, runner=None,
-            wait_for_copy=False):
+            wait_for_copy=False, scenario_ids=None):
     """Execute independent runs in manifest order. The injected runner has run77.execute's API."""
     suite_id = str(uuid.uuid4()) if suite_id is None else suite_id
     if not SUITE_ID_PATTERN.fullmatch(suite_id):
         raise ConfigError("suite-id must be a single ASCII identifier (letters, digits, _ or -)")
     if suite_id.casefold() == "runs":
         raise ConfigError("suite-id 'runs' is reserved for child run results")
+    scenarios = suite.scenarios
+    if scenario_ids is not None:
+        selected = {name.casefold() for name in scenario_ids}
+        unknown = selected - {s.scenario_id.casefold() for s in scenarios}
+        if unknown or not selected:
+            raise ConfigError(f"Укажите сценарии манифеста: {', '.join(sorted(unknown))}")
+        scenarios = tuple(s for s in scenarios if s.scenario_id.casefold() in selected)
     cancel = cancel if cancel is not None else threading.Event()
     runner = runner or run77.execute
     run_options = {"wait_for_copy": True} if wait_for_copy else {}
@@ -289,20 +297,23 @@ def execute(suite, stand, *, output_root, suite_id=None, overrides=None, cancel=
               "layout": "shared-runs-v1", "runs_dir": str(runs),
               "inputs": {"suite": path_tag(suite.path), "sha256": file_evidence(suite.path)["sha256"]},
               "platform": stand.public(), "started_at": run77._now_iso(), "finished_at": None,
+              "revision": revision(suite.path.parent, suite=suite.path, stand=stand.path),
               "complete": False, "cancelled": False, "reason": None,
               "scenarios": [{"id": s.scenario_id, "project": path_tag(s.project), "status": SKIPPED,
                              "reason": "not started", "duration_s": 0.0, "run_id": None,
-                             "report": None, "platform_checked": False} for s in suite.scenarios]}
+                             "report": None, "platform_checked": False} for s in scenarios]}
+    if scenario_ids is not None:
+        report["inputs"]["selected_scenarios"] = [s.scenario_id for s in scenarios]
     _publish(folder, report, started)
     stop = None
-    for index, (scenario, row) in enumerate(zip(suite.scenarios, report["scenarios"]), 1):
+    for index, (scenario, row) in enumerate(zip(scenarios, report["scenarios"]), 1):
         if cancel.is_set():
             report["cancelled"] = True
             stop = "cancelled"
         if stop:
             row["reason"] = "not started: " + stop
             continue
-        publish_suite_scenario(index, len(suite.scenarios), scenario.scenario_id)
+        publish_suite_scenario(index, len(scenarios), scenario.scenario_id)
         began = time.monotonic()
         try:
             project = load_project(scenario.project)
@@ -339,6 +350,7 @@ def execute(suite, stand, *, output_root, suite_id=None, overrides=None, cancel=
     if report["cancelled"] and all(r["status"] == PASSED for r in report["scenarios"]):
         report["scenarios"][-1].update(status=BLOCKED, reason="cancelled before suite completion was recorded")
     report.update(complete=True, finished_at=run77._now_iso())
+    report["finished_revision"] = revision(suite.path.parent, suite=suite.path, stand=stand.path)
     report["reason"] = stop or ("cancelled" if report["cancelled"] else None) or next(
         (r["reason"] for r in report["scenarios"] if r["status"] != PASSED), None)
     _publish(folder, report, started)
@@ -355,6 +367,7 @@ def main(argv=None):
     parser.add_argument("--stand", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
     parser.add_argument("--suite-id", help="New result directory name; default: UUID")
+    parser.add_argument("--scenario", action="append", help="Выполнить указанные сценарии в порядке манифеста")
     parser.add_argument("--cancel-file", type=Path)
     parser.add_argument("--wait-for-copy", action="store_true", help=argparse.SUPPRESS)
     for phase in ("open", "calculation", "cancel", "shutdown", "total", "reindex"):
@@ -381,7 +394,7 @@ def main(argv=None):
         overrides = {f"{p}_timeout_s": getattr(args, f"{p}_timeout_s")
                      for p in ("open", "calculation", "cancel", "shutdown", "total", "reindex")}
         report = execute(suite, stand, output_root=args.output_root, suite_id=args.suite_id,
-                         overrides=overrides, cancel=cancel, wait_for_copy=args.wait_for_copy)
+                         overrides=overrides, cancel=cancel, wait_for_copy=args.wait_for_copy, scenario_ids=args.scenario)
     except (ConfigError, DeadlineError, OSError, ValueError, TypeError, KeyError) as error:
         print(json.dumps({"schema_version": 1, "tool": "harness77", "operation": "suite", "status": BLOCKED,
                           "exit_code": 2, "reason": f"{type(error).__name__}: {error}"}, ensure_ascii=False),

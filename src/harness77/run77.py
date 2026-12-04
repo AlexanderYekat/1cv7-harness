@@ -16,10 +16,12 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 import uuid
 
 from . import __version__
 from .deadlines77 import Clock, RunClock
+from . import history_inputs77
 from .progress77 import publish_mcp_progress
 from .report77 import (BLOCKED, FAILED, PASSED, SKIPPED, Stage, atomic_json,
                        exit_code, file_evidence, sha256_bytes, sha256_file)
@@ -371,32 +373,36 @@ def _stand_kinds(stand, built):
             "an enumeration a string)"), check
 
 
-def _wait_for_copy_lock(target, run_id, deadlines, cancel, clock):
+def _wait_for_copy_lock(target, run_id, deadlines, cancel, clock, *, evidence=None):
     """Wait only for a busy lock. Keep one budget and recheck it after acquiring."""
     from . import basecopy77
 
     started = clock.now()
     phase = "open" if deadlines.open_s <= deadlines.total_s else "total"
     expires = started + min(deadlines.open_s, deadlines.total_s)
-    waiting = False
+    contention_started = None
     lock = None
     while True:
         now = clock.now()
         stop = phase if now >= expires else None
         if cancel.is_set():
             stop = "cancelled"
+        if stop is not None or lock is not None:
+            if evidence is not None:
+                evidence.update(contended=contention_started is not None, contention_elapsed_s=(
+                    round(now - contention_started, 3) if contention_started is not None else 0.0))
         if stop is not None:
             if lock is not None:
                 basecopy77.release(target, run_id)
             return None, now - started, stop
         if lock is not None:
-            return lock, now - started if waiting else 0.0, None
+            return lock, now - started if contention_started is not None else 0.0, None
         try:
             lock = basecopy77.acquire(target, run_id)
         except basecopy77.CopyPathBusy:
-            if not waiting:
+            if contention_started is None:
+                contention_started = clock.now()
                 publish_mcp_progress("copy-waiting")
-                waiting = True
             cancel.wait(max(0.0, min(0.1, expires - clock.now())))
 
 
@@ -422,9 +428,11 @@ def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, obs
         source, target = basecopy77.copy_paths(stand.base, stand.copy_path)
         if wait_for_copy:
             # The lock is an OS resource. Its wait uses wall time even with a simulated backend clock.
-            lock, waited, stop = _wait_for_copy_lock(target, run_id, deadlines, cancel, Clock())
+            contention = {}
+            lock, waited, stop = _wait_for_copy_lock(target, run_id, deadlines, cancel, Clock(), evidence=contention)
             if waited or stop:
-                copy_details["wait"] = {"acquired": lock is not None, "elapsed_s": round(waited, 3)}
+                copy_details["wait"] = {"acquired": lock is not None, "elapsed_s": round(waited, 3),
+                                        "target": history_inputs77.copy_path_tag(target), **contention}
             if stop:
                 cancelled = stop == "cancelled"
                 flags = {"cancelled": cancelled, "timeout_phase": None if cancelled else stop}
@@ -437,6 +445,8 @@ def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, obs
                 publish_mcp_progress("copy-acquired")
         else:
             lock = basecopy77.acquire(target, run_id)
+    except basecopy77.CopyPathBusy as error:
+        return refused(f"{type(error).__name__}: {error}", copy_busy=history_inputs77.copy_path_tag(target))
     except (OSError, basecopy77.BaseCopyError) as error:
         return refused(f"{type(error).__name__}: {error}")
     copy_details["lock"] = lock
@@ -576,6 +586,8 @@ def _overall(stages):
 def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, cancel=None, wait_for_copy=False):
     from .config77 import refresh_project_files
     project = refresh_project_files(project)
+    comparison = history_inputs77.record(project, stand, wait_for_copy)
+    started = time.monotonic()
     run_id = run_id or str(uuid.uuid4())
     clock = clock or Clock()
     cancel = cancel or threading.Event()
@@ -606,7 +618,7 @@ def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, 
     report = {"schema_version": 1, "tool": "harness77", "operation": "run", "mode": "full",
               "version": __version__, "run_id": run_id, "started_at": _now_iso(),
               "run_dir": str(run_dir), "deadlines": deadlines.effective(),
-              "inputs": project.public(), "platform": stand.public(),
+              "inputs": project.public(), "platform": stand.public(), "comparison": comparison,
               "platform_checked": False, "cancelled": False, "timeout_phase": None,
               "reason": None, "stages": [], "result_files": fixture_evidence}
     static = _build = platform = tests = visual = configuration_stage = configuration = None
@@ -654,7 +666,10 @@ def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, 
     stages = [s for s in (configuration_stage, static, _build, platform, tests, visual) if s is not None]
     status = _overall(stages)
     first_bad = next((s for s in stages if s.required and s.status in (FAILED, BLOCKED)), None)
+    duration = round(time.monotonic() - started, 3)
+    history_inputs77.confirm_project(comparison, project)
     report.update(status=status, exit_code=exit_code(status), finished_at=_now_iso(),
+                  duration_s=duration,
                   reason=(first_bad.reason if first_bad else None),
                   stages=[s.as_dict() for s in stages],
                   observations={"count": observe.count, "path": "observations.jsonl", "tail": observe.tail})

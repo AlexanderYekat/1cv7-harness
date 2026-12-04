@@ -1,0 +1,57 @@
+{
+  "id": "1c77",
+  "version": 1,
+  "threshold_percent": 80,
+  "factory_model": "https://docs.factory.com/agent-readiness/overview",
+  "levels": [
+    {
+      "level": 1,
+      "name": "Functional",
+      "criteria": [
+        {"id": "source-input", "factory": {"pillar": "Build System", "criterion": "Deterministic build inputs"}, "evidence": "Выбранный исходный модуль, ERT или MD извлекается из указанной ревизии вместе с зафиксированными входами."},
+        {"id": "offline-lint", "factory": {"pillar": "Style & Validation", "criterion": "Linter configuration"}, "evidence": "Команда проверки находит введённую ошибку в исходнике потребителя и проходит после её исправления на машине без 1С."},
+        {"id": "agent-guide", "factory": {"pillar": "Documentation", "criterion": "README and AGENTS.md"}, "evidence": "В корневой инструкции указан объект, воспроизводимая команда диагностики и путь к отчёту."},
+        {"id": "pinned-package", "factory": {"pillar": "Build System", "criterion": "Dependencies pinned"}, "evidence": "Версия и контрольная сумма поставки закреплены. Чистая копия проекта использует этот комплект."},
+        {"id": "diagnostic-report", "factory": {"pillar": "Debugging & Observability", "criterion": "Structured logging"}, "evidence": "Сохранён структурированный статический отчёт с исходом, кодом, строкой и столбцом контрольной ошибки."}
+      ]
+    },
+    {
+      "level": 2,
+      "name": "Documented",
+      "criteria": [
+        {"id": "fresh-session", "factory": {"pillar": "Documentation", "criterion": "AGENTS.md maintained and discoverable"}, "evidence": "Новая сессия агента по инструкции данного проекта без подсказок нашла команду и открыла результат проверки."},
+        {"id": "portable-ci", "factory": {"pillar": "Style & Validation", "criterion": "Automated validation"}, "evidence": "Переносимая проверка CI потребителя стартует из чистой копии, сигнализирует об ошибке и сохраняет отчёт."},
+        {"id": "stand-doctor", "factory": {"pillar": "Development Environment", "criterion": "Local services setup"}, "evidence": "На выбранном комплекте 1С 7.7 и безопасной копии базы doctor вернул ready. Для исключения нужна предметная причина отсутствия нативного сценария."},
+        {"id": "application-assertions", "factory": {"pillar": "Testing", "criterion": "Tests runnable locally"}, "evidence": "Сценарий на тестовом стенде сверил результат ERT, данные или проводки с отдельным предметным ожиданием."},
+        {"id": "structured-results", "factory": {"pillar": "Debugging & Observability", "criterion": "Structured logging"}, "evidence": "Сохранены JSON прикладного прогона и ссылка на ожидаемые/фактические значения. Результат доступен без повторного запуска 1С."}
+      ]
+    },
+    {
+      "level": 3,
+      "name": "Standardized",
+      "criteria": [
+        {"id": "defect-regression", "factory": {"pillar": "Testing", "criterion": "Integration tests"}, "evidence": "Тот же прикладной тест выявил неверный итог ERT или проводку и прошёл после исправления при неизменных ожиданиях."},
+        {"id": "repeatable-suite", "factory": {"pillar": "Testing", "criterion": "Integration tests in automation"}, "evidence": "Два запуска набора сценариев со своими JSON/JUnit на одинаковых входах воспроизвели ожидаемый исход."},
+        {"id": "stand-isolation", "factory": {"pillar": "Development Environment", "criterion": "Reproducible environments"}, "evidence": "Стенд восстанавливает копию между запусками и есть проверка неизменности исходной базы."}
+      ]
+    },
+    {
+      "level": 4,
+      "name": "Optimized",
+      "criteria": [
+        {"id": "suite-history", "factory": {"pillar": "Testing", "criterion": "Flaky test detection and fast feedback"}, "evidence": "История одинаковых входов выявила изменение длительности или исхода и дала ссылки на исходные прогоны."},
+        {"id": "session-handoff", "factory": {"pillar": "Task Discovery", "criterion": "Reproduction and actionable task context"}, "evidence": "Новая сессия возобновила проверку по сводке с ревизией, исходными отчётами и оставшимся шагом."},
+        {"id": "wait-diagnostics", "factory": {"pillar": "Debugging & Observability", "criterion": "Metrics collection"}, "evidence": "По истории очереди установлены повторяющаяся причина блокировки и время ожидания, с переходом к запускам."}
+      ]
+    },
+    {
+      "level": 5,
+      "name": "Autonomous",
+      "criteria": [
+        {"id": "agent-autonomy", "factory": {"pillar": "Product & Experimentation", "criterion": "Self-improving systems"}, "evidence": "В незнакомом проекте агент воспроизвёл дефект, исправил его и оставил регрессионный тест с отчётами до и после."},
+        {"id": "independent-acceptance", "factory": {"pillar": "Testing", "criterion": "Integration tests"}, "evidence": "Независимая проверка подтвердила результат на отдельном наборе данных и зафиксировала команды и подсказки человека."},
+        {"id": "review-policy", "factory": {"pillar": "Security", "criterion": "Branch protection and CODEOWNERS"}, "evidence": "Владелец подтвердил права доступа, правила ревью и фактическое прохождение этих проверок."}
+      ]
+    }
+  ]
+}

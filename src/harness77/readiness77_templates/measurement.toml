@@ -1,0 +1,60 @@
+schema_version = 1
+profile_version = 1
+
+[project]
+id = "consumer-example"
+revision = "replace-with-the-source-revision"
+
+[[project.inputs]]
+role = "exact source snapshot"
+path = "inputs/consumer.ert"
+# Replace with the lowercase digest of the original snapshot.
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+# For an inapplicable criterion, record the reason once for all three phases.
+# [exclusions]
+# stand-doctor = "The project scope is a text-only tooling library."
+
+[[phases]]
+id = "baseline"
+revision = "replace-with-the-source-revision"
+package_source = "none"
+
+[phases.checks.source-input]
+status = "passed"
+command = "git archive HEAD -- source/consumer.ert"
+link = "inputs/consumer.ert"
+
+[[phases]]
+id = "stock"
+revision = "replace-with-the-source-revision"
+package_source = "published"
+package_version = "replace-with-the-tested-release"
+
+[phases.action]
+status = "blocked"
+reason = "Replace with the actual reason printed by connect, or set completed and omit reason."
+command = "python -m harness77 connect --directory project --format json ..."
+link = "evidence/stock/connect.json"
+
+[[phases]]
+id = "configured"
+revision = "replace-with-the-source-revision"
+package_source = "published"
+package_version = "replace-with-the-tested-release"
+
+[phases.owner]
+elapsed_minutes = 0
+changes = []
+reason = "Replace with measured time and configuration changes or the reason for an empty phase."
+
+# Only add this evidence after a real run. A missing file is scored as no_data.
+[phases.checks.stand-doctor]
+command = "harness77 doctor --stand stand.toml --format json"
+link = "evidence/configured/doctor.json"
+pointer = "/status"
+equals = "ready"
+
+# [phases.factory]
+# level = 2
+# link = "evidence/configured/factory.md"

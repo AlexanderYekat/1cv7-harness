@@ -169,17 +169,28 @@ def run_session(base, exe, cdb, helper_dll, user, out, report, desktop=None, ide
 
     lock = ExitStack()
     acquired = False
-    report['registration_wait'] = {'acquired': False, 'elapsed_s': 0.0}
+    contention_started = None
+    report['registration_wait'] = {'acquired': False, 'elapsed_s': 0.0,
+                                   'contended': False, 'contention_elapsed_s': 0.0}
     try:
         startup_trace.save()
         # Both COM registrations and the process inventory belong to one session.
         wait_started = time.monotonic()
         try:
-            on_wait = None if progress is None else lambda: progress("waiting")
+            def on_wait():
+                nonlocal contention_started
+                contention_started = time.monotonic()
+                if progress is not None:
+                    progress("waiting")
+
             lock.enter_context(registration_lock(wait_ms=startup_wait_ms, on_wait=on_wait))
             acquired = True
         finally:
-            report["registration_wait"] = {"acquired": acquired, "elapsed_s": round(time.monotonic() - wait_started, 3)}
+            finished = time.monotonic()
+            report["registration_wait"] = {"acquired": acquired, "elapsed_s": round(finished - wait_started, 3),
+                                           "contended": contention_started is not None,
+                                           "contention_elapsed_s": round(finished - contention_started, 3)
+                                           if contention_started is not None else 0.0}
         report["hashes_before"] = hashes()
         if report.get("open_failure_probe"):
             from win32_session77 import base_titles_fingerprint
