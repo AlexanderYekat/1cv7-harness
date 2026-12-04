@@ -1270,6 +1270,10 @@ def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set
         return
     tokens, severity, base = parsed.tokens, 'error' if strict else 'warning', metadata.describe()
     owned = metadata.attributes(*owner) if owner and owner[0] in ATTRIBUTE_CLASSES else {}
+    owned_sites = {}
+    if owned and attribute_sites:
+        owned_sites = {name: sites for (cls, kind, name), sites in attribute_sites.items()
+                       if cls == owner[0] and kind == owner[1].casefold() and name in owned}
     module_vars, dialog = module_variables(parsed), parsed.source.dialog or frozenset()
     # Binding -> (class, kind, assignment token) of the object it holds; None: anything else.
     held, uses = {}, []
@@ -1342,16 +1346,21 @@ def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set
             elif token.kind == 'id' and token.key not in KEYWORDS and follows(i + 1, '='):
                 kind = created(i)
                 assign(bound(token.key), kind and (*kind, token))
+        procedure = symbol.name if symbol else None
         for i in range(begin, end):
             token = tokens[i]
             if token.kind != 'id' or i in parsed.header_tokens or (i and tokens[i-1].text in ('.', '~')):
                 continue
+            sites = owned_sites.get(token.key)
+            if sites is not None and bound(token.key)[0] == 'owner' and not follows(i + 1, '('):
+                sites.add(AttributeSite(parsed.source.path, parsed.source.module, token.line,
+                                        token.column, procedure, token.text))
             if token.key in own and follows(i + 1, '(') and parsed.pairs.get(i + 1) is not None:
                 for part in split_arguments(tokens, i + 2, parsed.pairs[i + 1]):
                     if len(part) == 1 and part[0].kind == 'id':
                         assign(bound(part[0].key), None)
             elif follows(i + 1, '.') and not follows(i + 3, '(') and bound(token.key):
-                uses.append((i, bound(token.key), symbol.name if symbol else None))
+                uses.append((i, bound(token.key), procedure))
     for key in held:
         if key[0] == 'module' and module_vars.get(key[1]):
             held[key] = None
@@ -1511,11 +1520,31 @@ def load_sources(path: Path, own_metadata_names=True) -> list[Source]:
         return [Source(str(path), '', text)]
     data = path.read_bytes()
     compound = CompoundFile(data)
-    paths = cfb_paths(compound)
     is_md = path.suffix.casefold() == '.md'
-    dialog = None if is_md else ert_dialog(compound)
     # Modules of a configuration run on its own metadata (L7712-L7714).
     metadata = own_metadata(compound, data, path) if own_metadata_names and is_md else None
+    result = _container_sources(path, compound, metadata, is_md)
+    if not result:
+        raise ErtError(f'В {path.name} не найдены модули кода.')
+    return result
+
+
+def load_configuration_sources(path: Path):
+    """Return the schema and code modules read from the same MD snapshot."""
+    path = path.resolve()
+    if path.suffix.casefold() != '.md':
+        raise ValueError(f'Метаданные базы задаются файлом 1Cv7.MD: {path}')
+    data = path.read_bytes()
+    compound = CompoundFile(data)
+    metadata = own_metadata(compound, data, path)
+    if metadata is None:
+        raise ErtError(f'В {path.name} не найдены метаданные конфигурации.')
+    return metadata, _container_sources(path, compound, metadata, is_md=True)
+
+
+def _container_sources(path, compound, metadata, is_md):
+    paths = cfb_paths(compound)
+    dialog = None if is_md else ert_dialog(compound)
     streams = {paths[entry.entry_id]: entry for entry in compound.directory_entries
                if entry.object_type == 2 and entry.entry_id in paths}
     result = []
@@ -1536,8 +1565,6 @@ def load_sources(path: Path, own_metadata_names=True) -> list[Source]:
             dialog, owner = md_context(compound, streams, module, metadata)
         result.append(Source(str(path), module, text, module.startswith('TypedText/ModuleText_Number1/'), dialog,
                              metadata, owner))
-    if not result:
-        raise ErtError(f'В {path.name} не найдены модули кода.')
     return result
 
 
@@ -1609,7 +1636,10 @@ def load_global_sources(path: Path) -> list[Source]:
     return load_sources(path, own_metadata_names=False)
 
 
-def collect_paths(inputs: list[str], include=()) -> list[Path]:
+SOURCE_SUFFIXES = ('.1s', '.bsl', '.ert')
+
+
+def collect_paths(inputs: list[str], include=(), *, extensions=SOURCE_SUFFIXES) -> list[Path]:
     """Collect explicit files and recursively add default extensions and matching basenames."""
     paths = set()
     masks = [pattern.casefold() for pattern in include]
@@ -1619,7 +1649,7 @@ def collect_paths(inputs: list[str], include=()) -> list[Path]:
             raise ValueError(f'Входной путь не существует: {path}')
         if path.is_dir():
             for item in path.rglob('*'):
-                matches = item.suffix.casefold() in ('.1s', '.bsl', '.ert') or any(
+                matches = item.suffix.casefold() in extensions or any(
                     fnmatchcase(item.name.casefold(), mask) for mask in masks)
                 if (matches and item.is_file()
                         and not any(p in ('.git', '.venv', '__pycache__') for p in item.relative_to(path).parts)):
@@ -1629,6 +1659,8 @@ def collect_paths(inputs: list[str], include=()) -> list[Path]:
     if not paths:
         if masks:
             raise ValueError('Не найдено исходных файлов со стандартными расширениями или по указанным маскам.')
+        if extensions != SOURCE_SUFFIXES:
+            raise ValueError(f"Не найдено исходных файлов ({', '.join(extensions)}).")
         raise ValueError('Не найдено исходных файлов (.1s, .bsl, .ert); TXT и MD укажите явно.')
     return sorted(paths, key=str)
 
@@ -1680,7 +1712,7 @@ def _checked_module(source: Source, role: str, global_module: str | None) -> dic
 
 def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
             attribute_sites: dict[tuple[str, str, str], set[AttributeSite]] | None = None) -> dict:
-    """Optionally collect L7714 sites for selected (class, folded object, folded member) keys."""
+    """Optionally collect attribute sites for selected (class, folded object, folded member) keys."""
     parsed = [parse(source) for source in sources]
     external = [parse(source) for source in global_sources]
     # A local form's exported function is NOT a global function of the infobase.

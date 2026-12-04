@@ -9,10 +9,13 @@ import tempfile
 import unittest
 
 from harness77.ert_module import encode_dialog
+from harness77.md77 import extract as extract_md
 from test_ert_dialog import DIALOG, make_ert
+from test_lint77 import make_ert as make_ert_module
 from test_lint77_attributes import ATTRIBUTE_TEXT
 from test_lint77_context import make_cfb, md_streams
 from test_metadata77 import make_md
+from test_references77 import ERT, FORM, METADATA
 
 
 def frame(message):
@@ -39,6 +42,19 @@ def definition(request_id, uri, line, character):
         'textDocument': {'uri': uri}, 'position': {'line': line, 'character': character}})
 
 
+def references(request_id, uri, line, character, *, include_declaration=False):
+    return rpc('textDocument/references', id=request_id, params={
+        'textDocument': {'uri': uri}, 'position': {'line': line, 'character': character},
+        'context': {'includeDeclaration': include_declaration}})
+
+
+def preview_rename(request_id, uri, line, character, new_name):
+    return rpc('workspace/executeCommand', id=request_id, params={
+        'command': 'harness77.previewRename', 'arguments': [{
+            'textDocument': {'uri': uri}, 'position': {'line': line, 'character': character}, 'newName': new_name,
+        }]})
+
+
 def location(uri, line, column, name):
     return {'uri': uri, 'range': {'start': {'line': line, 'character': column},
                                   'end': {'line': line, 'character': column + len(name)}}}
@@ -58,6 +74,23 @@ def session(messages, *options, expected_exit=0):
             raise AssertionError('Missing separator after Content-Length')
         replies.append(json.loads(output.read(size)))
     return replies
+
+
+def purchase_book_sources(root):
+    md = root / '1Cv7.MD'
+    streams = md_streams(Document__Document_Number238__WorkBook=FORM,
+                         Document__Document_Number239__WorkBook=FORM)
+    streams['Metadata/Main MetaData Stream'] = encode_dialog(METADATA)
+    md.write_bytes(make_cfb(streams))
+    source_dir = root / 'Исходники MD'
+    extract_md(md, source_dir)
+    form = source_dir / 'Документ' / 'ЗаписьКнигиПокупок' / 'Форма.1s'
+    other = source_dir / 'Документ' / 'СчетФактураПолученный' / 'Форма.1s'
+    ert = root / 'Книга покупок.ert'
+    ert.write_bytes(make_ert_module(ERT))
+    text_file = root / 'Модуль обработки.1s'
+    text_file.write_bytes(ERT.encode('cp1251'))
+    return form, other, text_file, ['--metadata', md, '--md-sources', source_dir, '--ert-source', ert, text_file]
 
 
 START = rpc('initialize', id=1, params={'capabilities': {}})
@@ -221,3 +254,107 @@ class LspTests(unittest.TestCase):
         self.assertEqual(results['local'], location(uri, 0, 10, 'Общая'))
         for key in ('private', 'ambiguous', 'binary', 'no-body'):
             self.assertIsNone(results[key], key)
+
+    def test_references_resolve_owner_and_use_live_positions_in_md_and_ert_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            form, other, text_file, options = purchase_book_sources(root)
+            original = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
+
+            attribute = 'ДатаОприходования'
+            live = ERT.replace('    Сообщить(Док.', '    Сообщить("😀"); Сообщить(Док.', 1)
+            prefix = live.splitlines()[2].split(attribute.lower())[0]
+            column = len(prefix.encode('utf-16-le')) // 2
+            form_uri, ert_uri, other_uri = form.as_uri(), text_file.as_uri(), other.as_uri()
+            replies = session([
+                START, opened(ert_uri, 1, live),
+                references('purchase', ert_uri, 2, column + 1, include_declaration=True),
+                references('string', ert_uri, 3, 22),
+                references('comment', ert_uri, 3, 44),
+                references('bad-context', ert_uri, 2, column, include_declaration=None),
+                opened(other_uri, 1, FORM), references('invoice', other_uri, 1, 5),
+                opened(form_uri, 1, '\r\n' + FORM),
+                references('unsaved', form_uri, 2, 4),
+                changed(ert_uri, 2, live.replace('ЗаписьКнигиПокупок', 'СчетФактураПолученный')),
+                references('reassigned', form_uri, 2, 4),
+                references('invoice-reassigned', other_uri, 1, 4),
+                rpc('textDocument/didClose', params={'textDocument': {'uri': ert_uri}}),
+                references('closed', form_uri, 2, 4), *END,
+            ], *options)
+            self.assertEqual(original, {path: path.read_bytes() for path in original})
+
+        by_id = {row['id']: row for row in replies if 'id' in row}
+        self.assertTrue(by_id[1]['result']['capabilities']['referencesProvider'])
+        self.assertEqual(by_id['bad-context']['error']['code'], -32602)
+        ert_spot = location(ert_uri, 2, column, attribute)
+        moved = location(form_uri, 2, 4, attribute)
+        invoice = location(other_uri, 1, 4, attribute)
+        for key, locations in {
+            'purchase': [location(form_uri, 1, 4, attribute), ert_spot],
+            'invoice': [invoice], 'unsaved': [moved, ert_spot], 'reassigned': [moved],
+            'invoice-reassigned': [invoice, ert_spot], 'string': [], 'comment': [],
+            'closed': [moved, location(ert_uri, 2, 17, attribute)],
+        }.items():
+            self.assertCountEqual(by_id[key]['result'], locations, key)
+
+    def test_rename_preview_reports_replacements_and_conflicts_without_writing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            form, other, text_file, options = purchase_book_sources(root)
+            originals = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
+            uri, form_uri = text_file.as_uri(), form.as_uri()
+            old, new = 'ДатаОприходования', 'ДатаПоступления'
+            live = ERT.replace('    Сообщить(Док.', '    Сообщить("😀"); Сообщить(Док.', 1)
+            prefix = live.splitlines()[2].split(old.lower())[0]
+            column = len(prefix.encode('utf-16-le')) // 2
+            with_common = live.replace('    Сообщить("Док.', '    Сообщить(Док.Комментарий);\r\n    Сообщить("Док.')
+            form_live = FORM.replace('    ДатаОприходования',
+                                     '    Перем ЛокальнаяДата;\r\n    ДатаОприходования')
+            replies = session([
+                START, opened(uri, 17, with_common), opened(form_uri, 3, form_live),
+                opened(other.as_uri(), 1, FORM.replace('ДатаДок;', 'ДатаПоступления;')),
+                preview_rename('ready', uri, 2, column + 1, new),
+                preview_rename('duplicate', uri, 2, column, 'сУмМа'),
+                preview_rename('built-in', uri, 2, column, 'НомерДок'),
+                preview_rename('owner', uri, 2, column, 'ЛокальнаяДата'),
+                preview_rename('form-control', uri, 2, column, 'полЕ1'),
+                preview_rename('syntax', uri, 2, column, 'Теперь.Дата'),
+                preview_rename('reserved', uri, 2, column, 'еСлИ'),
+                preview_rename('same', uri, 2, column, old),
+                preview_rename('case', uri, 2, column, old.lower()),
+                preview_rename('common', uri, 3, 18, 'Примечание'),
+                preview_rename('string', uri, 4, 27, new),
+                preview_rename('malformed', uri, 2, column, None),
+                rpc('textDocument/didClose', params={'textDocument': {'uri': uri}}),
+                preview_rename('from-form', form_uri, 2, 4, new), *END,
+            ], *options)
+            self.assertEqual(originals, {path: path.read_bytes() for path in root.rglob('*') if path.is_file()})
+
+        self.assertTrue(all('id' not in row for row in replies if 'method' in row))
+        by_id = {row['id']: row for row in replies if 'id' in row}
+        self.assertEqual(by_id[1]['result']['capabilities']['executeCommandProvider'],
+                         {'commands': ['harness77.previewRename']})
+        self.assertEqual(by_id['malformed']['error']['code'], -32602)
+        result = by_id['ready']['result']
+        self.assertEqual((result['status'], result['issues']), ('ready', []))
+        self.assertEqual(result['target'], {'object_class': 'Документ', 'object_name': 'ЗаписьКнигиПокупок',
+                                            'attribute': old})
+        self.assertCountEqual(result['changes'], [
+            {**location(uri, 2, column, old), 'oldText': old.lower(), 'newText': new, 'version': 17},
+            {**location(form_uri, 2, 4, old), 'oldText': old, 'newText': new, 'version': 3},
+        ])
+        self.assertEqual(by_id['same']['result']['status'], 'unchanged')
+        self.assertEqual(by_id['same']['result']['changes'], [])
+        self.assertEqual(by_id['case']['result']['status'], 'ready')
+        self.assertEqual([row['uri'] for row in by_id['case']['result']['changes']], [form_uri])
+        for case, code in {'duplicate': 'attribute_exists', 'built-in': 'attribute_exists',
+                           'owner': 'owner_identifier_exists', 'form-control': 'form_identifier_exists',
+                           'syntax': 'invalid_name', 'reserved': 'invalid_name',
+                           'common': 'shared_attribute', 'string': 'unresolved_attribute'}.items():
+            blocked = by_id[case]['result']
+            self.assertEqual((blocked['status'], blocked['changes']), ('blocked', []), case)
+            self.assertEqual([issue['code'] for issue in blocked['issues']], [code], case)
+        self.assertEqual(by_id['owner']['result']['issues'][0]['range'],
+                         location(form_uri, 1, 10, 'ЛокальнаяДата')['range'])
+        closed, = (row for row in by_id['from-form']['result']['changes'] if row['uri'] == uri)
+        self.assertEqual((closed['version'], closed['range']), (None, location(uri, 2, 17, old)['range']))
