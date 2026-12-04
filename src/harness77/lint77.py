@@ -1748,11 +1748,7 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
             'limitations': LIMITATIONS, 'diagnostics': [asdict(d) for d in diagnostics]}
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('paths', nargs='+', help='Файлы TXT/1S/BSL/ERT/1Cv7.MD или каталоги исходников')
-    parser.add_argument('--include', action='append', default=[], metavar='MASK',
-                        help='При обходе каталогов добавлять файлы по маске имени, например "*.txt". Можно повторять.')
+def add_context_arguments(parser):
     parser.add_argument('--globals', action='append', default=[], metavar='FILE',
                         help='Текст глобального модуля или MD с экспортными процедурами, функциями и переменными. '
                              'Можно повторять.')
@@ -1764,6 +1760,14 @@ def main(argv=None) -> int:
                         help='Метаданные базы, на которой исполняются модули TXT/1S/BSL/ERT (для L7712–L7714); '
                              'модули самого 1Cv7.MD сверяются с его метаданными.')
     parser.add_argument('--strict', action='store_true', help='Неизвестные вызовы считать ошибками')
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('paths', nargs='+', help='Файлы TXT/1S/BSL/ERT/1Cv7.MD или каталоги исходников')
+    parser.add_argument('--include', action='append', default=[], metavar='MASK',
+                        help='При обходе каталогов добавлять файлы по маске имени, например "*.txt". Можно повторять.')
+    add_context_arguments(parser)
     parser.add_argument('--format', choices=('text', 'json'), default='text')
     parser.add_argument('--output', type=Path, help='Записать отчёт в файл')
     parser.add_argument('--version', action='version', version=VERSION)
