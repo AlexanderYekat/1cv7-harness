@@ -649,6 +649,9 @@ def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, 
                 stand, built, run_id, run_dir, deadlines, clock, cancel, observe, project, configuration,
                 wait_for_copy=wait_for_copy)
             report["platform_checked"] = platform_result.get("platform_checked", False)
+            if stand.backend == "native" and report["platform_checked"]:
+                report["platform_protocol"] = file_evidence(
+                    run_dir / "platform-result.json", root=run_dir, complete=True)
             report["platform"].update(platform_result.get("platform_identity", {}))
             report["cancelled"] = platform_result.get("cancelled", False)
             report["timeout_phase"] = platform_result.get("timeout_phase")

@@ -10,6 +10,7 @@ import sys
 from . import lint77
 from .ert_module import ErtError
 from .metadata77 import Metadata
+from .report77 import sha256_bytes, sha256_file
 from .suite77 import load_suite
 
 
@@ -58,7 +59,74 @@ def _scenario_selection(suite, affected):
     ]}
 
 
-def compare(before: Path, after: Path, inputs, *, suite: Path | None = None) -> dict:
+def _platform_result(report_path, run):
+    from .history77 import hash_value, mapping
+
+    path = report_path.parent / 'platform-result.json'
+    recorded = mapping(run.get('platform_protocol'))
+    if not path.is_file():
+        if recorded.get('exists'):
+            raise ValueError(f'Не найден сохранённый протокол платформы: {path}')
+        return None
+    if path.resolve().parent != report_path.parent:
+        raise ValueError(f'Протокол платформы находится вне каталога прогона: {path}')
+    raw = path.read_bytes()
+    digest = sha256_bytes(raw)
+    if recorded and (recorded.get('complete') is not True or recorded.get('sha256') != digest
+                     or recorded.get('size_bytes') != len(raw) or recorded.get('path') != path.name):
+        raise ValueError(f'Сохранённый протокол платформы изменился: {path}')
+    result = mapping(json.loads(raw))
+    ert_hash = hash_value(mapping(run.get('artifact')).get('sha256'))
+    if (result.get('platform_checked') is not True or result.get('run_id') != run['run_id']
+            or not ert_hash or result.get('ert_sha256') != ert_hash):
+        raise ValueError(f'Протокол платформы относится к другому прогону или ERT: {path}')
+    return {'path': str(path), 'sha256': digest, 'recorded_hash_verified': bool(recorded)}
+
+
+def _attach_results(selection, profile, path, after_hash):
+    from .config77 import path_tag
+    from .history77 import hash_value, linked_run, mapping, read_report
+
+    path = path.resolve(strict=True)
+    saved = read_report(path, 'suite')
+    if (not saved['complete'] or saved['name'] != profile.suite_id
+            or mapping(saved.get('inputs')).get('sha256') != sha256_file(profile.path)):
+        raise ValueError(f'Ожидается завершённый отчёт для текущего манифеста: {path}')
+    rows = {row['id']: row for row in saved['scenarios']}
+    used = {scenario['id'] for file in selection['files'] for scenario in file['scenarios']}
+    results = []
+    for scenario in profile.scenarios:
+        if scenario.scenario_id not in used:
+            continue
+        row = rows.get(scenario.scenario_id)
+        result = {'id': scenario.scenario_id, 'status': row['status'] if row else 'not_run',
+                  'run': None, 'platform_checked': False, 'tested_md_sha256': None,
+                  'after_tested': None, 'protocol': None}
+        results.append(result)
+        if row is None:
+            continue
+        if row.get('project') != path_tag(scenario.project):
+            raise ValueError(f"Сценарий {scenario.scenario_id}: другой профиль проекта в отчёте")
+        run_path, run = linked_run(path, row)
+        if run is None:
+            if row['status'] in ('passed', 'failed'):
+                raise ValueError(f"У выполненного сценария нет отчёта: {scenario.scenario_id}")
+            continue
+        result.update(run=str(run_path), run_id=run['run_id'], run_sha256=row['report']['sha256'],
+                      platform_checked=run.get('platform_checked') is True)
+        stage = next((s for s in run['stages'] if s['stage'] == 'platform_check'), {})
+        if result['platform_checked'] and mapping(run.get('platform')).get('backend') == 'native':
+            # The copy records the actual installed configuration. A stand pin describes its source.
+            digest = hash_value(mapping(stage.get('base_copy')).get('md_sha256'))
+            result['tested_md_sha256'] = digest
+            result['after_tested'] = digest == after_hash if digest else None
+            result['protocol'] = _platform_result(run_path, run)
+    selection['execution'] = {'suite_report': str(path), 'suite_id': saved['suite_id'], 'scenarios': results}
+
+
+def compare(before: Path, after: Path, inputs, *, suite: Path | None = None, suite_report: Path | None = None) -> dict:
+    if suite_report is not None and suite is None:
+        raise ValueError('--suite-report требует --suite')
     profile = load_suite(suite) if suite is not None else None
     old_md, old_global = _snapshot(before)
     new_md, new_global = _snapshot(after)
@@ -85,6 +153,8 @@ def compare(before: Path, after: Path, inputs, *, suite: Path | None = None) -> 
     }
     if profile is not None:
         report['scenario_selection'] = _scenario_selection(profile, affected)
+        if suite_report is not None:
+            _attach_results(report['scenario_selection'], profile, suite_report, new_md.sha256)
     return report
 
 
@@ -106,6 +176,11 @@ def _text(report):
                     yield f"  {file['path']} — сценарий «{scenario['id']}» ({scenario['project']})"
             else:
                 yield f"  {file['path']} — сценарий не задан."
+        for row in report['scenario_selection'].get('execution', {}).get('scenarios', []):
+            snapshot = {True: 'версия после изменения', False: 'другой снимок', None: 'снимок не подтверждён'}
+            yield f"  {row['id']} — {row['status']}, {snapshot[row['after_tested']]}{', ' + row['run'] if row['run'] else ''}"
+            if row['protocol']:
+                yield f"    Протокол платформы: {row['protocol']['path']}"
     yield (f"Проверено внешних модулей: {report['modules']}. Исчезнувших реквизитов: "
            f"{len(report['changes'])}. Затронуто модулей: {report['affected_modules']}.")
 
@@ -117,11 +192,13 @@ def main(argv=None) -> int:
     parser.add_argument('--after', type=Path, required=True, metavar='MD', help='Новая конфигурация')
     parser.add_argument('--suite', type=Path, metavar='TOML',
                         help='Подобрать сценарии для затронутых файлов по связям sources из манифеста suite')
+    parser.add_argument('--suite-report', type=Path, metavar='suite.json',
+                        help='Приложить сохранённые результаты этих сценариев и протокол платформы')
     parser.add_argument('paths', nargs='+', help='Внешние ERT, текстовые модули или каталоги исходников')
     parser.add_argument('--format', choices=('text', 'json'), default='text')
     args = parser.parse_args(argv)
     try:
-        report = compare(args.before, args.after, args.paths, suite=args.suite)
+        report = compare(args.before, args.after, args.paths, suite=args.suite, suite_report=args.suite_report)
     except (OSError, ValueError, ErtError, struct.error, RecursionError) as exc:
         error = {'schema_version': 1, 'tool': 'impact77', 'fatal_error': str(exc)}
         print(json.dumps(error, ensure_ascii=False) if args.format == 'json' else f'impact77: {exc}', file=sys.stderr)

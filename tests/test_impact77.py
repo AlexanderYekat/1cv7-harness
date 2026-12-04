@@ -143,6 +143,61 @@ class ImpactTests(unittest.TestCase):
                 self.assertEqual((status, out), (2, ''))
                 self.assertIn('sources', json.loads(err)['fatal_error'])
 
+    def test_selected_suite_links_results_and_checks_the_platform_protocol(self):
+        from harness77 import suite77
+        from harness77.config77 import load_stand
+        from harness77.report77 import file_evidence
+        from stage4_fixtures import base_scenario, write_project, write_sim_stand
+
+        project = write_project(self.root / 'check')
+        stand = load_stand(write_sim_stand(self.root, base_scenario()))
+        manifest = self.root / 'suite.toml'
+        manifest.write_text('schema_version=1\n[suite]\nid="suite"\n'
+                            '[[scenarios]]\nid="Print"\nproject="check/project.toml"\n'
+                            'sources=["ExtForms/Печать.ert"]\n'
+                            '[[scenarios]]\nid="Other"\nproject="absent.toml"\n'
+                            'sources=["ExtForms/Печать.ert"]\n', encoding='utf-8')
+        self.assertEqual(project.name, 'project.toml')
+        suite = suite77.load_suite(manifest)
+        with self.assertRaises(ValueError):
+            suite77.execute(suite, stand, output_root=self.root/'output', scenario_ids=['typo'])
+        saved = suite77.execute(suite, stand, output_root=self.root/'output', scenario_ids=['print'])
+        self.assertEqual(saved['inputs']['selected_scenarios'], ['Print'])
+        self.assertEqual(saved['status'], 'passed')
+        path = Path(saved['suite_dir']) / 'suite.json'
+
+        def check():
+            return self.command('--suite', manifest, '--suite-report', path, self.form)
+
+        status, out, err = check()
+        self.assertEqual((status, err), (1, ''))
+        first, second = json.loads(out)['scenario_selection']['execution']['scenarios']
+        self.assertEqual((first['status'], first['platform_checked'], first['after_tested']), ('passed', False, None))
+        self.assertEqual((second['status'], second['run']), ('not_run', None))
+        run_path = Path(first['run'])
+        run = json.loads(run_path.read_text(encoding='utf-8'))
+        run.update(platform_checked=True)
+        run['platform']['backend'] = 'native'
+        stage = next(s for s in run['stages'] if s['stage'] == 'platform_check')
+        stage['base_copy'] = {'md_sha256': hashlib.sha256(self.after.read_bytes()).hexdigest()}
+        protocol = run_path.parent / 'platform-result.json'
+        protocol.write_text(json.dumps({'run_id': run['run_id'], 'ert_sha256': run['artifact']['sha256'],
+                                        'platform_checked': True}), encoding='utf-8')
+        run['platform_protocol'] = file_evidence(protocol, root=run_path.parent, complete=True)
+        run_path.write_text(json.dumps(run), encoding='utf-8')
+        row = saved['scenarios'][0]
+        row.update(platform_checked=True)
+        row['report'].update({k: v for k, v in file_evidence(run_path, complete=True).items() if k != 'path'})
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        row = json.loads(check()[1])['scenario_selection']['execution']['scenarios'][0]
+        self.assertTrue(row['after_tested'])
+        self.assertTrue(row['protocol']['recorded_hash_verified'])
+        self.assertEqual(row['protocol']['sha256'], hashlib.sha256(protocol.read_bytes()).hexdigest())
+        protocol.write_text(protocol.read_text(encoding='utf-8') + '\n', encoding='utf-8')
+        self.assertEqual(check()[0], 2)
+        run_path.write_bytes(b'{}')
+        self.assertEqual(check()[0], 2)
+
     def test_guard_unknown_type_and_literals(self):
         text = ('Док = СоздатьОбъект("Документ.Счет");\n'
                 'Если Метаданные.Документ("Счет").РеквизитШапки("Договор").Выбран() = 1 Тогда\n'
