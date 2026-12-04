@@ -11,6 +11,7 @@ import unittest
 from harness77.ert_module import encode_dialog
 from test_ert_dialog import DIALOG, make_ert
 from test_lint77_attributes import ATTRIBUTE_TEXT
+from test_lint77_context import make_cfb, md_streams
 from test_metadata77 import make_md
 
 
@@ -31,6 +32,16 @@ def opened(uri, version, text):
 def changed(uri, version, text):
     return rpc('textDocument/didChange', params={'textDocument': {'uri': uri, 'version': version},
                                                'contentChanges': [{'text': text}]})
+
+
+def definition(request_id, uri, line, character):
+    return rpc('textDocument/definition', id=request_id, params={
+        'textDocument': {'uri': uri}, 'position': {'line': line, 'character': character}})
+
+
+def location(uri, line, column, name):
+    return {'uri': uri, 'range': {'start': {'line': line, 'character': column},
+                                  'end': {'line': line, 'character': column + len(name)}}}
 
 
 def session(messages, *options, expected_exit=0):
@@ -136,3 +147,77 @@ class LspTests(unittest.TestCase):
         self.assertEqual(replies[0]['error']['code'], -32700)
         self.assertIn('capabilities', replies[1]['result'])
         self.assertEqual(session([b'Content-Length: 7\r\n\r\n{}'], expected_exit=2), [])
+
+    def test_definition_follows_unsaved_implementation_and_skips_non_calls(self):
+        uri = 'untitled:Модуль'
+        text = ('Процедура Проверить() Далее;\r\n'
+                'Процедура Вызов()\r\n'
+                '    Сообщить("😀"); пРОВерить();\r\n'
+                '    Объект.Проверить();\r\n'
+                '    Сообщить("Проверить()"); // Проверить()\r\n'
+                '    Сообщить(Проверить);\r\n'
+                'КонецПроцедуры\r\n'
+                'Процедура Проверить()\r\n'
+                'КонецПроцедуры\r\n')
+        edited = text.replace('Процедура Проверить()\r\n', '\r\nПроцедура Проверить()\r\n')
+        column = len('    Сообщить("😀"); '.encode('utf-16-le')) // 2
+        replies = session([
+            START, opened(uri, 1, text),
+            definition('call', uri, 2, column + 2),
+            definition('forward', uri, 0, 12),
+            definition('member', uri, 3, 12),
+            definition('string', uri, 4, 15),
+            definition('comment', uri, 4, 32),
+            definition('variable', uri, 5, 13),
+            definition('builtin', uri, 2, 6),
+            definition('invalid', uri, 2, -1),
+            changed(uri, 2, edited), definition('edited', uri, 2, column),
+            rpc('textDocument/didClose', params={'textDocument': {'uri': uri}}),
+            definition('closed', uri, 2, column), *END])
+        by_id = {row['id']: row for row in replies if 'id' in row}
+        self.assertTrue(by_id[1]['result']['capabilities']['definitionProvider'])
+        self.assertEqual(by_id['invalid']['error']['code'], -32602)
+        for key, line in (('call', 7), ('forward', 7), ('edited', 8)):
+            self.assertEqual(by_id[key]['result'], location(uri, line, 10, 'Проверить'))
+        for key in ('member', 'string', 'comment', 'variable', 'builtin', 'closed'):
+            self.assertIsNone(by_id[key]['result'], key)
+
+    def test_definition_uses_exported_globals_and_prefers_local_implementation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            global_path = root / 'Глобальный модуль.1s'
+            global_text = ('Процедура Общая() Экспорт\r\nКонецПроцедуры\r\n'
+                           'Процедура Закрытая()\r\nКонецПроцедуры\r\n')
+            originals = global_text.encode('cp1251')
+            global_path.write_bytes(originals)
+            another = root / 'another.1s'
+            another.write_text('Процедура Дубль() Экспорт\nКонецПроцедуры', encoding='utf-8')
+            md = root / 'base.MD'
+            md.write_bytes(make_cfb(md_streams(TypedText__ModuleText_Number1=(
+                'Процедура Дубль() Экспорт\nКонецПроцедуры\n'
+                'Процедура ТолькоВMD() Экспорт\nКонецПроцедуры'))))
+            uri, globals_uri = (root / 'Клиент.1s').as_uri(), global_path.as_uri()
+            text = 'Общая();\nЗакрытая();\nДубль();\nТолькоВMD();\n'
+            local = ('Процедура Общая()\nКонецПроцедуры\n'
+                     'Процедура Общая() Далее;\n' + text)
+            replies = session([
+                START, opened(uri, 1, text),
+                definition('external', uri, 0, 0),
+                definition('private', uri, 1, 0),
+                definition('ambiguous', uri, 2, 0),
+                definition('binary', uri, 3, 0),
+                opened(globals_uri, 1, '\r\n' + global_text),
+                definition('open', uri, 0, 0),
+                rpc('textDocument/didClose', params={'textDocument': {'uri': globals_uri}}),
+                definition('closed-global', uri, 0, 0),
+                changed(uri, 2, local), definition('local', uri, 3, 0),
+                changed(uri, 3, 'Процедура Общая() Далее;\n' + text), definition('no-body', uri, 1, 0),
+                *END], '--globals', global_path, '--globals', another, '--globals', md)
+            self.assertEqual(global_path.read_bytes(), originals)
+        results = {row['id']: row['result'] for row in replies if 'result' in row}
+        self.assertEqual(results['external'], location(globals_uri, 0, 10, 'Общая'))
+        self.assertEqual(results['open'], location(globals_uri, 1, 10, 'Общая'))
+        self.assertEqual(results['closed-global'], results['external'])
+        self.assertEqual(results['local'], location(uri, 0, 10, 'Общая'))
+        for key in ('private', 'ambiguous', 'binary', 'no-body'):
+            self.assertIsNone(results[key], key)

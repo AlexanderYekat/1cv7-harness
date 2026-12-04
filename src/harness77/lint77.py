@@ -722,13 +722,20 @@ def _builtin_signatures(items: list[dict]) -> dict[str, BuiltinSignature]:
     return result
 
 
+def is_unqualified_call(parsed: Parsed, index: int) -> bool:
+    tokens = parsed.tokens
+    token = tokens[index]
+    return ((token.kind == 'id' or token.text == '?') and token.key not in KEYWORDS
+            and index not in parsed.header_tokens and index + 1 < len(tokens)
+            and tokens[index + 1].text == '(' and (index == 0 or tokens[index - 1].text != '.'))
+
+
 def check_calls(parsed: Parsed, globals_: dict[str, Symbol], builtins: set[str], strict=False):
     tokens = parsed.tokens
     visible = {**globals_, **parsed.symbols}
     catalog = load_catalog()
     for i, token in enumerate(tokens[:-1]):
-        if ((token.kind != 'id' and token.text != '?') or token.key in KEYWORDS or i in parsed.header_tokens
-                or tokens[i+1].text != '(' or (i and tokens[i-1].text == '.')):
+        if not is_unqualified_call(parsed, i):
             continue
         symbol = visible.get(token.key)
         signature = catalog.builtin_signatures.get(token.key)

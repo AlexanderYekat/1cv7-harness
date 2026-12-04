@@ -1,6 +1,8 @@
-"""Push lint77 diagnostics for unsaved text documents over LSP stdio."""
+"""Diagnostics and routine navigation for unsaved text documents over LSP stdio."""
 
 import argparse
+from dataclasses import dataclass
+from functools import cached_property
 import json
 from pathlib import Path
 import struct
@@ -47,28 +49,82 @@ def _source_path(uri):
     return str(Path(url2pathname(host + parts.path)))
 
 
-def _diagnostic(row, lines):
-    line = row['line'] - 1
+def _utf16_width(text):
+    return len(text.encode('utf-16-le', 'surrogatepass')) // 2
+
+
+def _range(lines, line, column, length):
+    line -= 1
     text = lines[line]
-    index = row['column'] - 1
+    index = column - 1
     # lint counts Unicode code points; LSP uses UTF-16 code units by default.
-    start = len(text[:index].encode('utf-16-le', 'surrogatepass')) // 2
-    width = len(text[index:index + 1].encode('utf-16-le', 'surrogatepass')) // 2
-    return {'range': {'start': {'line': line, 'character': start},
-                      'end': {'line': line, 'character': start + width}},
+    start = _utf16_width(text[:index])
+    width = _utf16_width(text[index:index + length])
+    return {'start': {'line': line, 'character': start},
+            'end': {'line': line, 'character': start + width}}
+
+
+def _diagnostic(row, lines):
+    return {'range': _range(lines, row['line'], row['column'], 1),
             'severity': 1 if row['severity'] == 'error' else 2,
             'code': row['rule'], 'message': row['message'], 'source': 'lint77'}
+
+
+@dataclass
+class Module:
+    uri: str | None
+    source: lint77.Source
+
+    @cached_property
+    def lines(self):
+        return self.source.text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+
+    @cached_property
+    def parsed(self):
+        return lint77.parse(self.source)
+
+    def routine_at(self, line, character):
+        if line >= len(self.lines):
+            return None
+        text = self.lines[line]
+        offset = 0
+        for column, char in enumerate(text, 1):
+            if offset == character:
+                break
+            offset += 1 if ord(char) <= 0xffff else 2
+            if offset > character:
+                return None
+        else:
+            return None
+        for index, token in enumerate(self.parsed.tokens):
+            if token.line > line + 1 or (token.line == line + 1 and token.column > column):
+                break
+            if token.kind != 'id' or token.line != line + 1 or column >= token.column + len(token.text):
+                continue
+            declaration = self.parsed.declarations.get(index - 1)
+            if (declaration and declaration[1].token is token) or lint77.is_unqualified_call(self.parsed, index):
+                return token.key
+            return None
+        return None
+
+    def implementations(self, name, *, exported=False):
+        for _, symbol in self.parsed.declarations.values():
+            if symbol.token.key == name and not symbol.forward and (not exported or symbol.exported):
+                yield self, symbol.token
 
 
 class Server:
     def __init__(self, output, args):
         self.output = output
         self.state = 'new'
-        self.versions = {}
+        self.documents: dict[str, tuple[int, Module]] = {}
         self.dialog = lint77.dialog_context(args.dialog) if args.dialog else None
         self.metadata = lint77.load_metadata(args.metadata) if args.metadata else None
         paths = dict.fromkeys(Path(name).resolve() for name in args.globals)
-        self.globals = [source for path in paths for source in lint77.load_global_sources(path)]
+        self.global_modules = [
+            Module(None if source.module else Path(source.path).as_uri(), source)
+            for path in paths for source in lint77.load_global_sources(path)
+        ]
         self.allow = args.allow
         self.strict = args.strict
 
@@ -80,11 +136,12 @@ class Server:
     def error(self, request_id, code, message):
         self.send(id=request_id, error={'code': code, 'message': message})
 
-    def request(self, method, request_id):
+    def request(self, method, request_id, params):
         if method == 'initialize' and self.state == 'new':
             self.state = 'running'
             self.send(id=request_id, result={
-                'capabilities': {'positionEncoding': 'utf-16', 'textDocumentSync': {'openClose': True, 'change': 1}},
+                'capabilities': {'positionEncoding': 'utf-16', 'textDocumentSync': {'openClose': True, 'change': 1},
+                                 'definitionProvider': True},
                 'serverInfo': {'name': 'harness77', 'version': __version__}})
         elif self.state == 'new':
             self.error(request_id, -32002, 'Server not initialized')
@@ -93,16 +150,53 @@ class Server:
         elif method == 'shutdown':
             self.state = 'shutdown'
             self.send(id=request_id, result=None)
+        elif method == 'textDocument/definition':
+            try:
+                uri = params['textDocument']['uri']
+                line, character = params['position']['line'], params['position']['character']
+                if (not isinstance(uri, str) or not uri or type(line) is not int or line < 0
+                        or type(character) is not int or character < 0):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError):
+                self.error(request_id, -32602, 'Expected a document URI and a non-negative position')
+                return
+            self.send(id=request_id, result=self.definition(uri, line, character))
         else:
             self.error(request_id, -32601, 'Method not found')
 
-    def diagnostics(self, uri, text):
-        path = _source_path(uri)
-        source = lint77.Source(path, '', text, dialog=self.dialog, metadata=self.metadata)
-        globals_ = [source if not g.module and Path(g.path) == Path(path) else g for g in self.globals]
+    def definition(self, uri, line, character):
+        opened = self.documents.get(uri)
+        if opened is None:
+            return None
+        _, module = opened
+        name = module.routine_at(line, character)
+        if name is None:
+            return None
+        if name in module.parsed.symbols:
+            targets = list(module.implementations(name))
+        else:
+            # Only declared global modules contribute exports. Prefer their live buffers when open.
+            buffers = {Path(item.source.path): item for uri, (_, item) in self.documents.items()
+                       if urlsplit(uri).scheme == 'file'}
+            targets = []
+            for global_module in self.global_modules:
+                target = (buffers.get(Path(global_module.source.path), global_module)
+                          if global_module.uri else global_module)
+                targets.extend(target.implementations(name, exported=True))
+        if len(targets) != 1:
+            return None
+        target, token = targets[0]
+        if target.uri is None:
+            return None
+        return {'uri': target.uri, 'range': _range(target.lines, token.line, token.column, len(token.text))}
+
+    def diagnostics(self, module):
+        source = module.source
+        path = source.path
+        globals_ = [source if g.uri and Path(g.source.path) == Path(path) else g.source
+                    for g in self.global_modules]
         report = lint77.analyze([source], globals_, self.allow, self.strict)
-        lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
-        return [_diagnostic(row, lines) for row in report['diagnostics']
+        return [_diagnostic(row, module.lines) for row in report['diagnostics']
                 if row['path'] == path and not row['module']]
 
     def document(self, method, params):
@@ -111,7 +205,7 @@ class Server:
         if not isinstance(uri, str) or not uri:
             raise ValueError('Expected a document URI')
         if method == 'textDocument/didClose':
-            if self.versions.pop(uri, None) is not None:
+            if self.documents.pop(uri, None) is not None:
                 self.send(method='textDocument/publishDiagnostics', params={'uri': uri, 'diagnostics': []})
             return
         version = doc['version']
@@ -120,7 +214,7 @@ class Server:
         if method == 'textDocument/didOpen':
             text = doc['text']
         else:
-            if uri not in self.versions or version <= self.versions[uri]:
+            if uri not in self.documents or version <= self.documents[uri][0]:
                 return
             changes = params['contentChanges']
             if not isinstance(changes, list) or not changes:
@@ -131,9 +225,11 @@ class Server:
             text = changes[-1]['text']
         if not isinstance(text, str):
             raise ValueError('Expected document text')
-        self.versions[uri] = version
+        source = lint77.Source(_source_path(uri), '', text, dialog=self.dialog, metadata=self.metadata)
+        module = Module(uri, source)
+        self.documents[uri] = (version, module)
         try:
-            diagnostics = self.diagnostics(uri, text)
+            diagnostics = self.diagnostics(module)
         except (ValueError, OSError, ErtError, RecursionError) as exc:
             # Replace the previous version's findings and allow the next edit to recover.
             position = {'line': 0, 'character': 0}
@@ -159,7 +255,7 @@ class Server:
                 if type(request_id) not in (int, str):
                     self.error(None, -32600, 'Invalid request id')
                 else:
-                    self.request(method, request_id)
+                    self.request(method, request_id, message.get('params'))
             elif method == 'exit':
                 break
             elif self.state == 'running' and method in (
