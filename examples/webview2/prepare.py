@@ -18,8 +18,14 @@ def prepare(template, output):
     form = describe(dialog)
     form["form"].update(caption="Обмен с WebView2", width=295, height=181)
     controls = form["controls"]
-    if [control["class"] for control in controls] != ["BUTTON", "BUTTON", "BMASKED"]:
-        raise ValueError("Expected the three controls of examples/full-cycle/form.ert")
+    classes = [control["class"] for control in controls]
+    if classes == ["BUTTON"]:
+        controls.extend([
+            {"class": "BUTTON", "height": 14},
+            {"class": "BMASKED", "identifier": "выбДатаНач", "height": 14, "type": {"kind": "date"}},
+        ])
+    elif classes != ["BUTTON", "BUTTON", "BMASKED"]:
+        raise ValueError("supply a report with one button, e.g. rp14q1.GRP/REKLAMA.ERT")
     first, second, date = controls
     first.update(caption="Открыть", formula="ОткрытьПоле77()", x=7, y=157, width=84)
     second.update(caption="Отправить", formula="Отправить77()", x=99, y=157, width=84)
@@ -33,7 +39,7 @@ def prepare(template, output):
     ])
     profile = str(output.resolve() / "browser-profile").replace('"', '""')
     source = (HERE / "module.1s").read_text(encoding="utf-8")
-    source += f'\nФункция КаталогПрофиля77()\n    Возврат "{profile}";\nКонецФункции\n'
+    source = source.replace("@BROWSER_PROFILE@", profile)
     rebuild(dialog, form, source)
     output.mkdir(parents=True, exist_ok=False)
     (output / "configuration").mkdir()
