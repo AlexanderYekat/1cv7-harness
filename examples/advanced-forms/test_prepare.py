@@ -1,0 +1,49 @@
+import re
+import struct
+import tomllib
+import unittest
+
+from prepare import HERE, layout, native_project, status_bitmap
+
+
+class AdvancedFormLayoutTest(unittest.TestCase):
+    def test_added_controls_fit_and_bind_existing_module_procedures(self):
+        for example, required in (("order-tree", {"Заказ77"}), ("product-picker", {"Товары77", "Корзина77"})):
+            with self.subTest(example=example):
+                original = {"class": "BUTTON", "id": 7, "x": 8, "y": 20, "width": 32, "height": 12,
+                            "caption": "Шаблон", "formula": "Шаблон()"}
+                dialog = layout({"form": {"width": 190, "height": 90}, "controls": [original]}, example)
+                source = (HERE / (example + ".1s")).read_text(encoding="utf-8")
+                frame = dialog["form"]
+                controls = dialog["controls"]
+                self.assertEqual({row["identifier"] for row in controls if "identifier" in row}, required)
+                self.assertEqual(controls[0]["id"], 7)
+                self.assertEqual(controls[0]["formula"], "ДействиеШаблона()")
+                for row in controls:
+                    self.assertGreaterEqual(row["x"], 4)
+                    self.assertGreaterEqual(row["y"], 15)
+                    self.assertLessEqual(row["x"] + row["width"], frame["width"] - 3)
+                    self.assertLessEqual(row["y"] + row["height"], frame["height"] - 3)
+                    if "formula" in row:
+                        routine = row["formula"].removesuffix("()")
+                        self.assertRegex(source, rf"Процедура {re.escape(routine)}\(")
+
+    def test_bitmap_is_two_16_pixel_icons_with_transparent_color(self):
+        data = status_bitmap()
+        self.assertEqual(struct.unpack("<2sIHHI", data[:14]), (b"BM", len(data), 0, 0, 54))
+        self.assertEqual(struct.unpack_from("<iiHH", data, 18), (32, 16, 1, 24))
+        colors = {tuple(data[index:index + 3]) for index in range(54, len(data), 3)}
+        self.assertEqual(colors, {(128, 128, 0), (70, 140, 25), (25, 32, 190)})
+
+    def test_profiles_sequence_actions_before_reading_expected_results(self):
+        for name in ("order-tree", "product-picker"):
+            project = tomllib.loads(native_project(name))
+            self.assertEqual(project["build"]["source"], name + ".1s")
+            self.assertEqual(project["build"]["form"], name + ".form.json")
+            self.assertEqual([test["command"] for test in project["platform"]["tests"]], ["open", "result"])
+            self.assertEqual(project["platform"]["parameters"]["steps"][-2], {"click": "Проверить"})
+            self.assertIn("message", project["platform"]["parameters"]["steps"][-1])
+
+
+if __name__ == "__main__":
+    unittest.main()
