@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import time
 
 SCHEMA_VERSION = 1
 TOOL = "harness77"
@@ -28,6 +29,19 @@ def sha256_file(path):
         for chunk in iter(lambda: stream.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def publish_with_retry(write, *args):
+    """Allow Windows readers to release a rename target or its contents."""
+    until = time.monotonic() + 1
+    while True:
+        try:
+            return write(*args)
+        except PermissionError as error:
+            remaining = until - time.monotonic()
+            if getattr(error, "winerror", None) not in (5, 32, 33) or remaining <= 0:
+                raise
+            time.sleep(min(0.025, remaining))
 
 
 def atomic_json(path, value):

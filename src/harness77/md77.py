@@ -39,6 +39,7 @@ from .ert_module import (CompoundFile, DIALOG_STREAM, ErtError, MODULE_STREAM, c
 from .form77 import gallery_picture_ids
 from .lint77 import cfb_paths
 from .metadata77 import Metadata
+from .report77 import publish_with_retry
 
 INDEX = "modules.json"
 FORMAT = "harness77-md-modules"
@@ -246,7 +247,7 @@ def extract(md, output):
             if loads((staging / form.file).read_bytes()) != description:
                 raise ErtError(f"Описание {form.file} после записи отличается от формы")
         _unchanged([(md, data)])
-        os.rename(staging, output)
+        publish_with_retry(os.rename, staging, output)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         if staging.exists():

@@ -18,7 +18,7 @@ from .config77 import (ConfigError, _load_toml, _resolve, load_project, load_sta
 from .deadlines77 import DeadlineError
 from .history_inputs77 import revision
 from .progress77 import publish_suite_scenario
-from .report77 import BLOCKED, FAILED, PASSED, SKIPPED, atomic_json, exit_code, file_evidence
+from .report77 import BLOCKED, FAILED, PASSED, SKIPPED, atomic_json, exit_code, file_evidence, publish_with_retry
 from . import run77
 
 DEFAULT_OUTPUT_ROOT = Path(".artifacts/suites")
@@ -168,20 +168,6 @@ def junit_issue(data, report):
     return None
 
 
-def _publish_with_retry(write, *args):
-    # Readers of the previous checkpoint can briefly deny replacement on Windows.
-    until = time.monotonic() + 1
-    while True:
-        try:
-            write(*args)
-            return
-        except PermissionError as error:
-            remaining = until - time.monotonic()
-            if getattr(error, "winerror", None) not in (5, 32, 33) or remaining <= 0:
-                raise
-            time.sleep(min(0.025, remaining))
-
-
 def _publish(folder, report, started):
     report["duration_s"] = round(time.monotonic() - started, 3)
     report["counts"] = _counts(report["scenarios"])
@@ -189,9 +175,9 @@ def _publish(folder, report, started):
     report["exit_code"] = exit_code(report["status"])
     temporary = folder / "junit.xml.tmp"
     temporary.write_bytes(junit(report))
-    _publish_with_retry(temporary.replace, folder / "junit.xml")
+    publish_with_retry(temporary.replace, folder / "junit.xml")
     report["junit"] = file_evidence(folder / "junit.xml", root=folder, complete=True)
-    _publish_with_retry(atomic_json, folder / "suite.json", report)
+    publish_with_retry(atomic_json, folder / "suite.json", report)
 
 
 def _continuation_issue(report, stand):

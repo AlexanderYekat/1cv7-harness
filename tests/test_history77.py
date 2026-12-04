@@ -106,10 +106,11 @@ class HistoryTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "Git revision capture requires Git")
     def test_handoff_rechecks_current_inputs_even_when_the_head_is_the_same(self):
         def git(*args):
-            return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
-                                  text=True).stdout.strip()
+            result = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
 
-        git("init", "-q")
+        git("init", "--template=", "-q")
         (self.root / ".gitignore").write_text("reports/\ntest-copy.lock*\n", encoding="utf-8")
         git("add", ".")
         git("-c", "user.name=Harness History Test", "-c", "user.email=history@example.invalid", "commit", "-qm", "base")
