@@ -33,7 +33,7 @@ class FormActiveXTests(unittest.TestCase):
         self.assertEqual(result.changes[-1], {"control": 4155, "property": "activex", "to": BINDING})
         self.assertTrue(result.module_text.startswith("Перем Контейнер;"))
         self.assertIn('УстановитьАтрибут(Форма, "Панель77")', result.module_text)
-        self.assertIn('СоздатьЭУ("Shell.Explorer.2")', result.module_text)
+        self.assertIn('СозданныйОбъект = Контейнер.СоздатьЭУ("Shell.Explorer.2")', result.module_text)
         self.assertIn("ОбработкаСобытий = 1", result.module_text)
         self.assertIn(MODULE.split("\r\n\r\n", 1)[1], result.module_text)
         self.assertLess(result.module_text.index("Функция СоздатьПанель77()"),
