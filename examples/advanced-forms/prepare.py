@@ -38,7 +38,9 @@ def layout(dialog, example):
             control("STATIC", 8, 96, content_width, 12, caption="Подбор. Перетащите товар из верхней таблицы."),
             control("BUTTON", 8, 110, content_width, 62, caption="Подбор",
                     formula="ДействиеШаблона()", identifier="Корзина77"),
-            control("BUTTON", 8, 177, 70, 14, caption="Проверить", formula="ПроверитьПодбор()"),
+            control("BUTTON", 8, 177, 87, 14, caption="Показать остатки", formula="ПоказатьОстатки()"),
+            control("BUTTON", 99, 177, 104, 14, caption="Добавить выбранный", formula="ДобавитьВыбранный()"),
+            control("BUTTON", 208, 177, 70, 14, caption="Проверить", formula="ПроверитьПодбор()"),
         ]
         reserved_height = 200
 
@@ -84,7 +86,9 @@ def native_project(name):
         operations = ('{ click = "Раскрыть" }, { click = "Свернуть" }, { click = "Проверить" }, '
                       '{ message = "Заказ 77: 6 / 970; Кабель: 5 / 660; К-100: 3 / 360" }')
     else:
-        operations = '{ click = "Проверить" }, { message = "Кабель + датчик: 2 позиции / 8 единиц" }'
+        operations = ('{ click = "Показать остатки" }, { click = "Добавить выбранный" }, '
+                      '{ click = "Добавить выбранный" }, { click = "Проверить" }, '
+                      '{ message = "Кабель + датчик: 2 позиции / 8 единиц" }')
     return f'''schema_version = 1
 [project]
 id = "{name}"
@@ -107,10 +111,11 @@ name = "control-state"
 command = "result"
 expect = "passed"
 [deadlines]
-open_timeout_s = 240
+open_timeout_s = 420
 calculation_timeout_s = 120
+cancel_timeout_s = 15
 shutdown_timeout_s = 30
-total_timeout_s = 600
+total_timeout_s = 840
 '''
 
 

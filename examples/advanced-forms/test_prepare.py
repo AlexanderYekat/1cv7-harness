@@ -36,13 +36,19 @@ class AdvancedFormLayoutTest(unittest.TestCase):
         self.assertEqual(colors, {(128, 128, 0), (70, 140, 25), (25, 32, 190)})
 
     def test_profiles_sequence_actions_before_reading_expected_results(self):
-        for name in ("order-tree", "product-picker"):
+        for name, actions in (
+            ("order-tree", ["Раскрыть", "Свернуть", "Проверить"]),
+            ("product-picker", ["Показать остатки", "Добавить выбранный", "Добавить выбранный", "Проверить"]),
+        ):
             project = tomllib.loads(native_project(name))
             self.assertEqual(project["build"]["source"], name + ".1s")
             self.assertEqual(project["build"]["form"], name + ".form.json")
+            self.assertEqual(project["deadlines"]["open_timeout_s"], 420)
+            self.assertEqual(project["deadlines"]["cancel_timeout_s"], 15)
             self.assertEqual([test["command"] for test in project["platform"]["tests"]], ["open", "result"])
-            self.assertEqual(project["platform"]["parameters"]["steps"][-2], {"click": "Проверить"})
-            self.assertIn("message", project["platform"]["parameters"]["steps"][-1])
+            steps = project["platform"]["parameters"]["steps"]
+            self.assertEqual(steps[:-1], [{"click": action} for action in actions])
+            self.assertIn("message", steps[-1])
 
 
 if __name__ == "__main__":
