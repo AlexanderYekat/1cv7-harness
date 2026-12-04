@@ -120,10 +120,15 @@ def _static_stage(project, stand=None, configuration=None):
         sources = [s for path in collect_paths([str(project.source)]) for s in load_sources(path)]
         # The module is built into the template: its dialog, or the form description
         # built with it, is the form context (L7711).
+        generated_calls = ()
         try:
             if project.form is not None:
                 from .form77 import dialog_identifiers, loads
-                dialog = dialog_identifiers(loads(Path(project.form).read_bytes()))
+                description = loads(Path(project.form).read_bytes())
+                dialog = dialog_identifiers(description)
+                # The builder supplies these local functions and verifies their names.
+                generated_calls = tuple(item["activex"]["factory"] for item in description["controls"]
+                                        if "activex" in item)
             else:
                 dialog = ert_dialog(CompoundFile(Path(project.template).read_bytes()))
         except (OSError, ErtError):
@@ -162,7 +167,7 @@ def _static_stage(project, stand=None, configuration=None):
             if global_module is None and built_globals:
                 globals_sources += built_globals
                 global_module = "configuration"
-        report = analyze(sources + list(md_sources), globals_sources, project.allow, project.strict)
+        report = analyze(sources + list(md_sources), globals_sources, (*project.allow, *generated_calls), project.strict)
         diagnostics, preexisting = report["diagnostics"], 0
         if configuration is not None:
             # The same modules of the template tell the remarks a changed module already had.

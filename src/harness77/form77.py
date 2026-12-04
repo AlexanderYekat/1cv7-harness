@@ -351,6 +351,8 @@ def loads(data):
             allowed = (*allowed, "options")
         if version >= 3 and isinstance(item, dict) and item.get("class") == "PICTURE":
             allowed = (*allowed, "picture_id")
+        if version >= 3 and isinstance(item, dict) and item.get("class") == "STATIC":
+            allowed = (*allowed, "activex")
         _keys(item, allowed, ("class",), where)
         if "options" in item and (not isinstance(item["options"], list) or not item["options"]
                                   or not all(isinstance(s, str) and s.strip() for s in item["options"])):
@@ -359,6 +361,9 @@ def loads(data):
                **{key: str for key in ("class", "caption", "formula", "identifier", "layer")})
         if "type" in item:
             _loads_type(item["type"], where + ".type", version)
+        if "activex" in item:
+            from .form_activex77 import validate
+            validate(item, version, where)
     return description
 
 
@@ -938,6 +943,22 @@ def rebuild(text, description, module_text=None, metadata=None, template=None, c
                                    "модуля: имя неоднозначно")
                 raise ErtError(f"{where}: идентификатор {name!r} совпадает с переменной Перем модуля: 1С такой "
                                "модуль примет, но переменная перекроет реквизит формы, и модуль не увидит поле")
+    bindings = []
+    for item, record in zip(items, section[1:]):
+        if "activex" not in item:
+            continue
+        from .form_activex77 import validate
+        where = f"Элемент {record[ID]}"
+        validate(item, description["schema_version"], where)
+        name = record[IDENTIFIER]
+        if len(owners.get(name.casefold(), ())) != 1 or name.casefold() in _reserved():
+            raise ErtError(f"{where}: activex требуется уникальный идентификатор элемента")
+        binding = item["activex"]
+        bindings.append((name, binding))
+        changes.items.append({"control": int(record[ID]), "property": "activex", "to": binding})
+    if bindings:
+        from .form_activex77 import build_module
+        module_text = build_module(module_text, bindings, set(owners) | _reserved())
     _placement(current["controls"], [_control(record) for record in section[1:]], placed, _browser(tree))
     text = serialize_dialog(tree)
     return Rebuilt(text, changes.items, ert_metadata,

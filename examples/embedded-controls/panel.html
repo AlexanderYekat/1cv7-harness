@@ -1,0 +1,31 @@
+<style type="text/css">
+body { margin:12px; font:13px Tahoma, sans-serif; color:#233241; background:#fff }
+h2 { margin:12px 0 6px; color:#173c59; font-size:17px }
+table { width:100%; border-collapse:collapse }
+th, td { text-align:left; padding:5px; border-bottom:1px solid #dbe4ec }
+th { color:#465e73 }
+.busy { background:#ffe6ba }
+.bar { display:inline-block; height:12px; background:#1979aa; vertical-align:middle }
+#docs, #description { margin:6px 0; padding:8px; border:1px solid #9bb3c5 }
+#description { min-height:34px }
+</style>
+<h2>Загрузка склада · 2–6 марта</h2>
+<table id="calendar" summary="Количество машин по дням">
+  <tr><th>Пн 2</th><th>Вт 3</th><th>Ср 4</th><th>Чт 5</th><th>Пт 6</th></tr>
+  <tr><td>2 машины</td><td class="busy">8 машин</td><td>4 машины</td><td>0 машин</td><td>3 машины</td></tr>
+</table>
+<h2>Продажи за 2026 год</h2>
+<table summary="Выберите месяц для просмотра документов">
+  <tr><th>Месяц</th><th>Сумма, тыс. руб.</th></tr>
+  <tr><td><a href="#docs" onclick="document.title='sales:2026-02'; return false;">Февраль</a></td>
+    <td><span class="bar" style="width:86px"></span> 86</td></tr>
+  <tr><td><a id="march" href="#docs" onclick="document.title='sales:2026-03'; return false;">Март</a></td>
+    <td><span class="bar" style="width:144px"></span> 144</td></tr>
+</table>
+<div id="docs">Выберите месяц.</div>
+<h2>Описание товара</h2>
+<button id="bold" type="button" onmousedown="return false;"
+        onclick="document.execCommand('Bold',false,null); return false;">Полужирный</button>
+<button type="button" onmousedown="return false;"
+        onclick="document.execCommand('Italic',false,null); return false;">Курсив</button>
+<div id="description" contenteditable="true">Корпус из стали, матовое покрытие.</div>
