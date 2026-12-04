@@ -19,16 +19,17 @@
 }
 ```
 
-Сборка сохраняет обычную запись `STATIC` в диалоге и добавляет в модуль функцию `СоздатьПанель77()`. Функция создаёт контейнер 1С++ `АктивИкс`, привязывает его через `УстановитьАтрибут`, создаёт зарегистрированный x86-контрол по ProgID и возвращает контейнер. Модуль вызывает фабрику в `ПослеОткрытия`, сохраняет контейнер в переменной, использует `Контейнер.Объект` и освобождает ресурс при закрытии. События направляются в процедуры вида `<identifier>_<event>`. Это форма с загруженной 1С++ и открытым окном. [Первичная справка 1С++ по классу «АктивИкс»](https://www.1cpp.ru/docum/icpp/html/ActiveX.html).
+Сборка сохраняет запись `STATIC` в диалоге и добавляет в модуль функцию `СоздатьПанель77()`. Функция создаёт контейнер 1С++ `АктивИкс`, привязывает его через `УстановитьАтрибут`, вызывает `СоздатьЭУ` для зарегистрированного x86-контрола и возвращает контейнер. При ручном открытии форму инициализирует событие FormEx `ПослеОткрытия`. Кнопка «Открыть панель» вызывает ту же процедуру. Модуль получает браузер через `Контейнер.Объект` и освобождает контейнер при закрытии формы. События доставляются процедурам вида `<identifier>_<event>`. [Справка 1С++ по классу «АктивИкс»](https://www.1cpp.ru/docum/icpp/html/ActiveX.html).
 
 Браузер открывает `about:blank`. Обработчик `Панель77_DocumentComplete` вставляет локальный HTML в DOM. Щелчок по месяцу задаёт известный маркер в заголовке документа, а `Панель77_TitleChange` принимает допустимый месяц, выбирает демонстрационные накладные и обновляет блок документов. Форматирование работает с выделенным текстом `contenteditable`; при чтении описания модуль получает `innerHTML`. Механизм предназначен для установленного браузерного компонента Internet Explorer. [Событие DocumentComplete](https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/aa768282%28v%3Dvs.85%29) · [Интерфейс DWebBrowserEvents2](https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/aa768283%28v%3Dvs.85%29).
 
 ## Сборка и проверка
 
-Требуются Windows с зарегистрированным 32-разрядным `Shell.Explorer.2` и стенд 1С 7.7 с 1С++, адаптером форм и зарегистрированной копией базы. Команда подготовки создаёт отдельный проект с `form.json`, модулем и встроенным HTML. Для просмотра вручную можно собрать ERT и открыть её на таком стенде.
+Требуются Windows с зарегистрированным 32-разрядным `Shell.Explorer.2` и стенд 1С 7.7 с 1С++, адаптером форм и зарегистрированной копией базы. Для нативного запуска укажите внешнюю форму-отчёт с одной кнопкой, например `rp14q1.GRP/REKLAMA.ERT` из комплекта регламентированных отчётов. Команда подготовки создаёт отдельный проект с `form.json`, модулем и встроенным HTML.
 
 ```powershell
-python -X utf8 -B examples/embedded-controls/prepare.py --output .artifacts/embedded-controls
+$template = '.local/bases/base-for-test/ExtForms/rp14q1.GRP/REKLAMA.ERT'
+python -X utf8 -B examples/embedded-controls/prepare.py --template $template --output .artifacts/embedded-controls
 harness77 build --template .artifacts/embedded-controls/template.ert --source .artifacts/embedded-controls/module.1s --form .artifacts/embedded-controls/form.json --output .artifacts/embedded-controls/panel.ert
 harness77 run --project .artifacts/embedded-controls/project.toml --stand .local/forms-stand.toml --output-root .artifacts/embedded-runs
 ```
@@ -37,4 +38,10 @@ harness77 run --project .artifacts/embedded-controls/project.toml --stand .local
 
 4 декабря 2026 года сборка и обратное чтение ERT прошли. В отдельном 32-разрядном Windows WebBrowser из DOM прочитано `8 машин`, щелчок по марту дал заголовок `sales:2026-03`, а кнопка «Полужирный» заменила текст выделения на `<STRONG>Steel</STRONG>`. Это проверка самой HTML-страницы на MSHTML.
 
-Нативная попытка с исходным лимитом 120 с получила `blocked/open_timeout` на этапе `Initialize`, до открытия ERT. Отчёт подтвердил завершение сеанса, сохранность исходной базы, снятие блокировки и удаление копии. Взаимодействие ActiveX внутри 1С остаётся предметом повторного прогона. Профиль примера теперь выделяет на открытие 240 с.
+На шаблоне `REKLAMA.ERT` в 1С 7.70.027 подтверждены открытие формы, создание
+`Shell.Explorer.2` и событие `DocumentComplete`. После фактического чтения
+DOM форма показала «Календарь: 8 машин». Проверочный сценарий вызвал
+щелчки по марту и кнопке форматирования внутри локальной страницы MSHTML.
+Модуль формы прочитал выделенное полужирным слово «Сталь» из `innerHTML`
+и подтвердил наличие накладной РН-037 после выбора марта. Все пять шагов
+прошли на установленном wheel. [Интерфейс окна MSHTML](https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/aa741364%28v%3Dvs.85%29).

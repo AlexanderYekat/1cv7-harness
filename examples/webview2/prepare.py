@@ -52,6 +52,10 @@ def prepare(template, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--template", type=Path, default=HERE.parent / "full-cycle/form.ert")
+    parser.add_argument("--template", type=Path,
+                        default=HERE.parents[1] / ".local/bases/base-for-test/ExtForms/rp14q1.GRP/REKLAMA.ERT",
+                        help="native external report with one button")
     args = parser.parse_args()
+    if not args.template.is_file():
+        parser.error("supply the path to a native report with --template")
     prepare(args.template, args.output)
