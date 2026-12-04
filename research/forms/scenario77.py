@@ -48,7 +48,7 @@ KINDS = ("click", "menu", "input", "select", *COMBO_READ_KINDS, "check", "value"
          "add_row", "row", "cell", "delete_row", "rows", "total", "key", "choose", "reopen", "create", "created", "find_document", "close_form", "journal_period", "journal_unpost", "journal_deletion", "journal_copy", "journal_basis", "journal_children", "tab")
 OPTIONS = {"check_combo": {"items": list}, "inspect_combo": {}, "select": {"text": str}, "tab": {"browser_visible": bool}, "click": {"closes": bool}, "input": {"text": str}, "value": {"text": str, "row": int},
            "menu": {"items": list, "item": str, "opens": str, "closes": bool},
-           "check": {"text": str, "checked": bool, "enabled": bool, "visible": bool},
+           "check": {"text": str, "checked": bool, "enabled": bool, "visible": bool, "timeout_s": int},
            "message": {}, "no_message": {}, "dialog": {"button": str, "text": str, "closes": bool},
            "add_row": {}, "row": {}, "cell": {"text": str, "row": int}, "delete_row": {"row": int}, "rows": {}, "total": {"text": str},
            "key": {"closes": bool}, "choose": {"text": str, "cancel": bool, "catalog": str, "catalog_caption": str, "row": int},
@@ -185,7 +185,7 @@ def steps(parameters):
                 raise ValueError(f"{where} (dialog): button is the caption of a button of the window")
             step["button"] = step["button"].strip()
         if kind == "check":
-            expectations = [key for key in OPTIONS["check"] if key in step]
+            expectations = [key for key in ("text", "checked", "enabled", "visible") if key in step]
             if len(expectations) != 1:
                 raise ValueError(f"{where} (check): exactly one of text, checked, enabled, visible")
             step["expect"] = expectations[0]
@@ -833,6 +833,19 @@ def _judge_table(step, record, trip):
     return None
 
 
+def control_mismatch(step, shown):
+    key = step["expect"]
+    if "error" in shown:
+        return f"the window was not read: {shown['error']}"
+    actual, wanted = shown.get(key), step[key]
+    if key == "text":
+        if (actual or "").strip() != wanted.strip():
+            return f"shows {actual!r}, expected {wanted!r}"
+    elif actual is not wanted:
+        return f"{key} is {actual}, expected {wanted}"
+    return None
+
+
 def judge(step, record, pending, form_open):
     """The issue of one executed step, or None; ``record`` holds what happened and what the windows show.
 
@@ -936,16 +949,9 @@ def judge(step, record, pending, form_open):
             return (f"{name}: COMBOBOX items[{diff['index']}]: expected {wanted}, actual {actual} "
                     f"(expected count {comparison['expected_count']}, actual count {comparison['actual_count']})")
     if step["kind"] == "check":
-        shown = record.get("state") or {}
-        key = step["expect"]
-        if "error" in shown:
-            return f"{name}: the window was not read: {shown['error']}"
-        actual, wanted = shown.get(key), step[key]
-        if key == "text":
-            if (actual or "").strip() != wanted.strip():
-                return f"{name}: shows {actual!r}, expected {wanted!r}"
-        elif actual is not wanted:
-            return f"{name}: {key} is {actual}, expected {wanted}"
+        mismatch = control_mismatch(step, record.get("state") or {})
+        if mismatch:
+            return f"{name}: {mismatch}"
     if step["kind"] in TABLE_KINDS:
         issue = _judge_table(step, record, trip)
         if issue:

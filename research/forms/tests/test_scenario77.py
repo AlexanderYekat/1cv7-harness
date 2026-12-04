@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import form_launcher77 as form
@@ -23,6 +24,23 @@ def trip(**changes):
 
 
 class StepsTests(unittest.TestCase):
+    def test_control_check_waits_only_for_the_requested_condition(self):
+        step, = scenario77.steps({"steps": [{"check": "Итог:", "text": "готово", "timeout_s": 1}]})
+        with self.assertRaises(ValueError):
+            scenario77.steps({"steps": [{"check": "Итог:", "timeout_s": 1}]})
+        with self.assertRaises(ValueError):
+            scenario77.steps({"steps": [{"check": "Итог:", "text": "готово", "timeout_s": 0}]})
+        watcher, window = Mock(), Mock()
+        watcher.stopped.wait.return_value = False
+        window.alive.return_value = True
+        window.element_state.return_value = {"text": "готово"}
+        record = {"state": {"text": "загрузка"}}
+        form.FormWatcher.wait_for_control(watcher, window, 100, {"hwnd": 101}, step, record)
+        self.assertEqual(record["state"], {"text": "готово"})
+        self.assertEqual(window.element_state.call_count, 1)
+        form.FormWatcher.wait_for_control(watcher, window, 100, {"hwnd": 101}, step, record)
+        self.assertEqual(window.element_state.call_count, 1)
+
     def test_steps_are_numbered_and_normalized(self):
         steps = scenario77.steps({"steps": [
             {"input": " Фамилия ", "text": "Петров"}, {"click": "ОК", "closes": True}, {"message": "Готово"}]})

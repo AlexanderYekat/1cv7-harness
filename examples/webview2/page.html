@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<title>Сообщение из 1С</title>
+<p>Сообщение из 1С <output id="message"></output></p>
+<script>
+window.chrome.webview.addEventListener('message', function (event) {
+  document.getElementById('message').textContent = event.data;
+  window.chrome.webview.postMessage('ack:' + event.data);
+});
+window.chrome.webview.postMessage('ready');
+</script>
+</html>

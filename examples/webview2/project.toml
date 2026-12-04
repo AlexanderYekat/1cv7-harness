@@ -1,0 +1,41 @@
+schema_version = 1
+
+[project]
+id = "webview2"
+
+[build]
+template = "template.ert"
+source = "module.1s"
+form = "form.json"
+encoding = "utf-8"
+
+[configuration]
+modules = "configuration"
+
+[deadlines]
+open_timeout_s = 300
+calculation_timeout_s = 180
+cancel_timeout_s = 15
+shutdown_timeout_s = 45
+total_timeout_s = 660
+
+[platform.parameters]
+steps = [
+  { click = "Открыть" },
+  { check = "ВебПоле77", text = "ready", timeout_s = 60 },
+  { click = "Отправить" },
+  { check = "ВебПоле77", text = "ack:Документ 42", timeout_s = 30 },
+  { click = "Прочитать" },
+  { message = "ack:Документ 42" },
+]
+
+[[platform.tests]]
+name = "open-form"
+command = "open"
+expect = "passed"
+expect_value = "1"
+
+[[platform.tests]]
+name = "page-message"
+command = "result"
+expect = "passed"

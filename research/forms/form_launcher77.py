@@ -753,6 +753,8 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
                     record["form_open"] = form.alive(dialog)
                     if control is not None and record["form_open"]:
                         record["state"] = form.element_state(control, checkbox=step.get("element_class") in ("CHECKBOX", "RADIO"))
+                        if step["kind"] == "check" and "timeout_s" in step:
+                            self.wait_for_control(form, dialog, control, step, record)
                     if tabular and record["form_open"]:
                         record["table"] = form.table_windows(control["hwnd"])
                 if (step['kind'] in scenario77.COMBO_READ_KINDS and record.get('form_open')
@@ -793,6 +795,20 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
         if current_inspection is not inspection:
             inspection["final_form"] = current_inspection
         return records
+
+    def wait_for_control(self, form, dialog, control, step, record):
+        started = time.monotonic()
+        deadline = started + step["timeout_s"]
+        checkbox = step.get("element_class") in ("CHECKBOX", "RADIO")
+        while "error" not in record["state"] and scenario77.control_mismatch(step, record["state"]):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self.stopped.wait(min(0.1, remaining)):
+                break
+            record["form_open"] = form.alive(dialog)
+            if not record["form_open"]:
+                break
+            record["state"] = form.element_state(control, checkbox=checkbox)
+        record["wait_s"] = round(time.monotonic() - started, 3)
 
     def save_combo_inspection(self, step, control, record):
         """Publish only a complete verified snapshot; normal result_files transport carries it."""
