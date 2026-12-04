@@ -1,6 +1,7 @@
 """History and handoff behavior on real suite, run, and copy-lock reports."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -106,7 +107,10 @@ class HistoryTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "Git revision capture requires Git")
     def test_handoff_rechecks_current_inputs_even_when_the_head_is_the_same(self):
         def git(*args):
-            result = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True)
+            # patch.dict restores empty Git config values in os.environ even when
+            # the native Windows environment cannot represent that restoration.
+            result = subprocess.run(["git", "-C", str(self.root), *args], env=os.environ.copy(),
+                                    capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout.strip()
 
