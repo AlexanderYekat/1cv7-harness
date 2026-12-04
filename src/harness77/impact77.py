@@ -10,6 +10,7 @@ import sys
 from . import lint77
 from .ert_module import ErtError
 from .metadata77 import Metadata
+from .suite77 import load_suite
 
 
 def _snapshot(path: Path):
@@ -46,7 +47,19 @@ def _sites(sources, metadata, global_module, removed):
     return sites
 
 
-def compare(before: Path, after: Path, inputs) -> dict:
+def _scenario_selection(suite, affected):
+    paths = sorted({Path(path) for path, module in affected}, key=str)
+    matches = {path: [] for path in paths}
+    for scenario in suite.scenarios:
+        for source in set(scenario.sources).intersection(matches):
+            matches[source].append({'id': scenario.scenario_id, 'project': str(scenario.project)})
+    return {'suite': str(suite.path), 'files': [
+        {'path': str(path), 'scenarios': matches[path]} for path in paths
+    ]}
+
+
+def compare(before: Path, after: Path, inputs, *, suite: Path | None = None) -> dict:
+    profile = load_suite(suite) if suite is not None else None
     old_md, old_global = _snapshot(before)
     new_md, new_global = _snapshot(after)
     sources = []
@@ -65,11 +78,14 @@ def compare(before: Path, after: Path, inputs) -> dict:
         sites = sorted(old_sites[key] & new_sites[key])
         affected.update((site.path, site.module) for site in sites)
         changes.append({**change, 'uses': [asdict(site) for site in sites]})
-    return {
+    report = {
         'schema_version': 1, 'tool': 'impact77', 'scope': 'removed_attributes_in_external_modules',
         'before': old_md.public(), 'after': new_md.public(), 'modules': len(sources),
         'affected_modules': len(affected), 'changes': changes,
     }
+    if profile is not None:
+        report['scenario_selection'] = _scenario_selection(profile, affected)
+    return report
 
 
 def _text(report):
@@ -83,6 +99,13 @@ def _text(report):
             routine = use['procedure'] or 'тело модуля'
             yield (f"  {use['path']}{module}:{use['line']}:{use['column']}  "
                    f"{routine} — {use['expression']}")
+    if 'scenario_selection' in report:
+        for file in report['scenario_selection']['files']:
+            if file['scenarios']:
+                for scenario in file['scenarios']:
+                    yield f"  {file['path']} — сценарий «{scenario['id']}» ({scenario['project']})"
+            else:
+                yield f"  {file['path']} — сценарий не задан."
     yield (f"Проверено внешних модулей: {report['modules']}. Исчезнувших реквизитов: "
            f"{len(report['changes'])}. Затронуто модулей: {report['affected_modules']}.")
 
@@ -92,11 +115,13 @@ def main(argv=None) -> int:
         'Ищет в переданных модулях обращения к реквизитам, исчезнувшим между двумя версиями 1Cv7.MD.'))
     parser.add_argument('--before', type=Path, required=True, metavar='MD', help='Исходная конфигурация')
     parser.add_argument('--after', type=Path, required=True, metavar='MD', help='Новая конфигурация')
+    parser.add_argument('--suite', type=Path, metavar='TOML',
+                        help='Подобрать сценарии для затронутых файлов по связям sources из манифеста suite')
     parser.add_argument('paths', nargs='+', help='Внешние ERT, текстовые модули или каталоги исходников')
     parser.add_argument('--format', choices=('text', 'json'), default='text')
     args = parser.parse_args(argv)
     try:
-        report = compare(args.before, args.after, args.paths)
+        report = compare(args.before, args.after, args.paths, suite=args.suite)
     except (OSError, ValueError, ErtError, struct.error, RecursionError) as exc:
         error = {'schema_version': 1, 'tool': 'impact77', 'fatal_error': str(exc)}
         print(json.dumps(error, ensure_ascii=False) if args.format == 'json' else f'impact77: {exc}', file=sys.stderr)

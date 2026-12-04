@@ -87,6 +87,62 @@ class ImpactTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(json.loads(out)['changes'], [])
 
+    def test_scenarios_for_purchase_book_and_unassigned_file_with_same_name(self):
+        def purchase_book(text):
+            return text.replace('Счет', 'ЗаписьКнигиПокупок').replace('Договор"', 'ДатаОприходования"')
+
+        self.before.write_bytes(make_md(purchase_book(BEFORE)))
+        self.after.write_bytes(make_md(purchase_book(AFTER)))
+        self.form.unlink()
+        book = self.forms / 'КнигаПокупок.ert'
+        book.write_bytes(make_ert(PRINT.replace('Счет', 'ЗаписьКнигиПокупок')
+                                  .replace('Док.договор', 'Док.ДатаОприходования')))
+        other = self.forms / 'Архив' / book.name
+        other.parent.mkdir()
+        other.write_bytes(book.read_bytes())
+        suite = self.root / 'suite.toml'
+        header = 'schema_version=1\n[suite]\nid="Регрессия"\n'
+        scenarios = ['[[scenarios]]\nid="Печать"\nproject="print.toml"\n',
+                     '[[scenarios]]\nid="Выгрузка"\nproject="export.toml"\n']
+        sources = 'sources=["ExtForms/КнигаПокупок.ert", "ExtForms/Архив/../КнигаПокупок.ert"]\n'
+        suite.write_text(header + ''.join(scenario + sources for scenario in scenarios), encoding='utf-8')
+        status, out, err = self.command('--suite', suite, self.forms, book)
+        self.assertEqual((status, err), (1, ''))
+        report = json.loads(out)
+        self.assertEqual(report['changes'][0]['attribute'], 'ДатаОприходования')
+        self.assertEqual(report['affected_modules'], 2)
+        selection = report['scenario_selection']
+        self.assertEqual(selection['suite'], str(suite.resolve()))
+        rows = {Path(row['path']): row['scenarios'] for row in selection['files']}
+        self.assertEqual(rows, {book.resolve(): [
+            {'id': 'Печать', 'project': str(suite.resolve().parent / 'print.toml')},
+            {'id': 'Выгрузка', 'project': str(suite.resolve().parent / 'export.toml')},
+        ], other.resolve(): []})
+        status, out, _ = self.command('--suite', suite, self.forms, fmt='text')
+        self.assertIn('сценарий «Печать»', out)
+        self.assertIn(f'{other.resolve()} — сценарий не задан', out)
+
+        suite.write_text(header + ''.join(scenarios), encoding='utf-8')
+        status, out, err = self.command('--suite', suite, book)
+        self.assertEqual((status, err), (1, ''))
+        self.assertEqual(json.loads(out)['scenario_selection']['files'],
+                         [{'path': str(book.resolve()), 'scenarios': []}])
+        self.assertNotIn('scenario_selection', json.loads(self.command(book)[1]))
+        self.after.write_bytes(self.before.read_bytes())
+        status, out, err = self.command('--suite', suite, self.forms)
+        self.assertEqual((status, err), (0, ''))
+        self.assertEqual(json.loads(out)['scenario_selection']['files'], [])
+
+    def test_invalid_scenario_sources_report_an_input_error(self):
+        suite = self.root / 'suite.toml'
+        for invalid in ('"Печать.ert"', '[1]', '[""]'):
+            with self.subTest(sources=invalid):
+                suite.write_text('schema_version=1\n[suite]\nid="checks"\n[[scenarios]]\n'
+                                 f'id="print"\nproject="project.toml"\nsources={invalid}\n', encoding='utf-8')
+                status, out, err = self.command('--suite', suite, self.forms)
+                self.assertEqual((status, out), (2, ''))
+                self.assertIn('sources', json.loads(err)['fatal_error'])
+
     def test_guard_unknown_type_and_literals(self):
         text = ('Док = СоздатьОбъект("Документ.Счет");\n'
                 'Если Метаданные.Документ("Счет").РеквизитШапки("Договор").Выбран() = 1 Тогда\n'
@@ -117,13 +173,20 @@ class ImpactTests(unittest.TestCase):
         modules = ['A/MD Programm text', 'B/MD Programm text']
         self.form.write_bytes(make_cfb({name: ert_module.compress_module(code.encode('cp1251'))
                                         for name in modules}))
-        report = impact77.compare(self.before, self.after, [self.form])
+        suite = self.root / 'suite.toml'
+        suite.write_text('schema_version=1\n[suite]\nid="Регистры"\n[[scenarios]]\nid="Остатки"\n'
+                         'project="register.toml"\nsources=["ExtForms/Печать.ert", "другая.ert"]\n',
+                         encoding='utf-8')
+        report = impact77.compare(self.before, self.after, [self.form], suite=suite)
         self.assertEqual((report['modules'], report['affected_modules']), (2, 2))
         change, = report['changes']
         self.assertEqual((change['object_class'], change['object_name'], change['attribute']),
                          ('Регистр', 'ОстаткиТоваров', 'Количество'))
         self.assertEqual([(site['module'], site['procedure']) for site in change['uses']],
                          [(name, 'Остаток77') for name in modules])
+        file, = report['scenario_selection']['files']
+        self.assertEqual(file['path'], str(self.form.resolve()))
+        self.assertEqual([scenario['id'] for scenario in file['scenarios']], ['Остатки'])
 
     def test_enabling_type_inference_is_not_a_broken_old_reference(self):
         streams = md_streams(TypedText__ModuleText_Number1='Перем Док Экспорт;')

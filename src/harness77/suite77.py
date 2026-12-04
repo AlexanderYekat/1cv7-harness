@@ -28,6 +28,7 @@ SUITE_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 class Scenario:
     scenario_id: str
     project: Path
+    sources: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,14 +58,19 @@ def load_suite(path):
         raise ConfigError("suite requires at least one scenario")
     scenarios, seen = [], set()
     for index, item in enumerate(items, 1):
-        if not isinstance(item, dict) or set(item) != {"id", "project"}:
-            raise ConfigError(f"scenario {index}: only id and project are required")
+        if not isinstance(item, dict) or set(item) not in ({"id", "project"}, {"id", "project", "sources"}):
+            raise ConfigError(f"scenario {index}: expected id, project and optional sources")
         identifier = _name(item["id"], f"scenario {index}.id")
         if identifier.casefold() in seen:
             raise ConfigError(f"duplicate scenario id: {identifier}")
         seen.add(identifier.casefold())
         project = _resolve(path.parent, item["project"], f"scenario {index}.project")
-        scenarios.append(Scenario(identifier, project))
+        sources = item.get("sources", [])
+        if not isinstance(sources, list):
+            raise ConfigError(f"scenario {index}.sources: expected an array of file paths")
+        source_paths = tuple(_resolve(path.parent, source, f"scenario {index}.sources").resolve()
+                             for source in sources)
+        scenarios.append(Scenario(identifier, project, source_paths))
     return SuiteProfile(path, name, tuple(scenarios))
 
 

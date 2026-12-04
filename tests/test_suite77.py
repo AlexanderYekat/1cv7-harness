@@ -103,6 +103,14 @@ class SuiteTests(unittest.TestCase):
         self.assertIsNone(cases[1].find("failure"))
         self.assertEqual(report["scenarios"][1]["status"], "passed")
 
+    def test_sources_for_impact_do_not_filter_a_suite_run(self):
+        self.profile([("без привязки", self.project), ("с привязкой", self.project)])
+        with self.manifest.open("a", encoding="utf-8") as stream:
+            stream.write('sources = ["project/form.ert"]\n')
+        report = self.go(suite77.load_suite(self.manifest))
+        self.assertEqual([(row["id"], row["status"]) for row in report["scenarios"]],
+                         [("без привязки", "passed"), ("с привязкой", "passed")])
+
     def test_project_error_is_an_error_and_next_scenario_runs(self):
         report = self.go(self.profile([("missing", self.root / "missing.toml"), ("ok", self.project)]))
         self.assertEqual((report["status"], report["exit_code"]), ("blocked", 2))
