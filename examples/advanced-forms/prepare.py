@@ -44,10 +44,12 @@ def layout(dialog, example):
         ]
         reserved_height = 200
 
-    # The ERT retains its original records and metadata. Move those records
-    # below the example controls and bind old actions to an inert routine.
+    # Preserve the original records and give unnamed controls a name that
+    # the form module can use to hide them.
     for item in dialog["controls"]:
         item["y"] += reserved_height
+        if not item.get("identifier"):
+            item["identifier"] = f"Шаблон77Элемент{item['id']}"
         if item.get("formula"):
             item["formula"] = "ДействиеШаблона()"
     frame.update(caption=caption, width=width, height=frame["height"] + reserved_height)
@@ -79,6 +81,11 @@ def run_harness(out, log, *arguments):
     log_file.write_bytes(result.stdout + result.stderr)
     if result.returncode:
         raise ValueError(f"{log}: exit {result.returncode}, see {log_file}")
+
+
+def hide_template_controls(source, controls):
+    statements = "".join(f"    Форма.{item['identifier']}.Видимость(0);\n" for item in controls)
+    return source.replace("    // @TEMPLATE_VISIBILITY@\n", statements)
 
 
 def native_project(name):
@@ -131,10 +138,13 @@ def prepare(template, out, formex, icpp):
     bitmap.write_bytes(status_bitmap())
     components = {"order-tree": ("FormEx.dll", formex), "product-picker": ("1cpp.dll", icpp)}
     for name, (dll_name, component) in components.items():
-        description = layout(json.loads(template_dialog.read_bytes()), name)
+        description = json.loads(template_dialog.read_bytes())
+        original_controls = description["controls"].copy()
+        layout(description, name)
         description_file = out / (name + ".form.json")
         description_file.write_text(json.dumps(description, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         source = (HERE / (name + ".1s")).read_text(encoding="utf-8")
+        source = hide_template_controls(source, original_controls)
         if component is not None:
             source = source.replace(dll_name, str(component.resolve(strict=True)).replace('"', '""'))
         source_file = out / (name + ".1s")

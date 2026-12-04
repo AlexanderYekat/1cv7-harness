@@ -3,7 +3,7 @@ import struct
 import tomllib
 import unittest
 
-from prepare import HERE, layout, native_project, status_bitmap
+from prepare import HERE, hide_template_controls, layout, native_project, status_bitmap
 
 
 class AdvancedFormLayoutTest(unittest.TestCase):
@@ -16,9 +16,12 @@ class AdvancedFormLayoutTest(unittest.TestCase):
                 source = (HERE / (example + ".1s")).read_text(encoding="utf-8")
                 frame = dialog["form"]
                 controls = dialog["controls"]
-                self.assertEqual({row["identifier"] for row in controls if "identifier" in row}, required)
+                self.assertEqual({row["identifier"] for row in controls[1:] if "identifier" in row}, required)
                 self.assertEqual(controls[0]["id"], 7)
                 self.assertEqual(controls[0]["formula"], "ДействиеШаблона()")
+                hidden = hide_template_controls(source, controls[:1])
+                self.assertIn("Форма.Шаблон77Элемент7.Видимость(0);", hidden)
+                self.assertNotIn("@TEMPLATE_VISIBILITY@", hidden)
                 for row in controls:
                     self.assertGreaterEqual(row["x"], 4)
                     self.assertGreaterEqual(row["y"], 15)
@@ -34,6 +37,15 @@ class AdvancedFormLayoutTest(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<iiHH", data, 18), (32, 16, 1, 24))
         colors = {tuple(data[index:index + 3]) for index in range(54, len(data), 3)}
         self.assertEqual(colors, {(128, 128, 0), (70, 140, 25), (25, 32, 190)})
+
+    def test_picker_events_use_the_1cpp_form_handler_names(self):
+        source = (HERE / "product-picker.1s").read_text(encoding="utf-8")
+        for control, events in (
+            ("Товары77", ("ПриВыводеСтроки", "НачалоПеретаскивания", "ОкончаниеПеретаскивания")),
+            ("Корзина77", ("ПриВыводеСтроки", "ПроверкаПеретаскивания", "Перетаскивание")),
+        ):
+            for event in events:
+                self.assertIn(f"Процедура {control}{event}(ТабличноеПоле,", source)
 
     def test_profiles_sequence_actions_before_reading_expected_results(self):
         for name, actions in (
