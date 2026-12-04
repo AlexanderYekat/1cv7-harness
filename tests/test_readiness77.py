@@ -187,5 +187,7 @@ equals = "null"
             (destination / "steps.json").write_text('[{"reopen":true}]', encoding="utf-8")
             for fixture in ("reader.1s", "fixture.1s"):
                 (destination / fixture).write_text('Возврат "1";', encoding="utf-8")
-            self.assertEqual(load_project(destination / name).tests[-1]["expect_json"], "{}")
+            project = load_project(destination / name)
+            self.assertTrue(project.uses_base_copy)
+            self.assertEqual(project.tests[-1]["expect_json"], "{}")
         self.assertEqual(load_suite(destination / "application-suite.toml").scenarios[0].scenario_id, "posting")

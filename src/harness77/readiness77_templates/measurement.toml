@@ -50,7 +50,7 @@ reason = "Replace with measured time and configuration changes or the reason for
 
 # Only add this evidence after a real run. A missing file is scored as no_data.
 [phases.checks.stand-doctor]
-command = "harness77 doctor --stand stand.toml --format json"
+command = "harness77 doctor --project application-project.toml --stand stand.toml --format json"
 link = "evidence/configured/doctor.json"
 pointer = "/status"
 equals = "ready"

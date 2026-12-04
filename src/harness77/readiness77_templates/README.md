@@ -62,8 +62,8 @@ harness77 readiness ./readiness-kit/measurement.toml --format json --output ./re
 ## Прикладной сценарий
 
 Создайте стенд командой `stand-init` с явными путями квалифицированной 1С,
-тестовой базы и копии. Проверьте стенд `doctor --stand stand.toml --format json`.
-Используйте подготовленные и разрешённые для теста записи.
+тестовой базы и зарегистрированного пути копии. Используйте подготовленные
+и разрешённые для теста записи.
 
 Для документа заполните `application-project.toml`. Укажите адрес формы
 своего документа, подготовьте ERT-шаблон и совместимый нативный контроллер
@@ -78,13 +78,17 @@ harness77 readiness ./readiness-kit/measurement.toml --format json --output ./re
 
 Для внешнего отчёта заполните `application-ert.toml`. Его шаблон `report.ert`
 сохраняет форму, а тестовый модуль `test-module.1s` сохраняет прикладной расчёт
-и подключает headless-контракт `execute`. В ответе `value:` передайте JSON
-результата своего расчёта, сверяемый с независимо вычисленным `expected.json`.
+и подключает headless-контракт `execute`. Создайте каталог `configuration/`.
+Его можно оставить пустым, если отчёту достаточно конфигурации копии базы.
+В ответе `value:` передайте JSON результата своего расчёта, сверяемый
+с независимо вычисленным `expected.json`.
 Пример обмена параметрами даёт модуль, который создаёт
 `project-init --runtime headless`. В `application-suite.toml` выберите свой
-проект и перечислите файлы `sources` своего сценария.
+проект и перечислите файлы `sources` своего сценария. Для внешнего отчёта
+укажите `project = "application-ert.toml"` и `sources = ["test-module.1s"]`.
 
 ```powershell
+harness77 doctor --project application-project.toml --stand stand.toml --format json
 harness77 run --project application-project.toml --stand stand.toml --output-root evidence/runs
 harness77 suite --suite application-suite.toml --stand stand.toml --output-root evidence/suites
 ```
@@ -93,5 +97,5 @@ harness77 suite --suite application-suite.toml --stand stand.toml --output-root 
 исходника, повторите тот же сценарий и восстановите правильный исходник.
 Сохраните JSON и JUnit с исходным, отрицательным и исправленным результатом.
 Хеши входных данных и ожидаемого JSON должны совпасть. Укажите путь к итоговому
-отчёту и к зафиксированному сравнению в замере `configured`. На CLI вызовите
-`run` с `application-ert.toml`, если проверяете ERT.
+отчёту и к зафиксированному сравнению в замере `configured`. Для проверки
+ERT передайте `application-ert.toml` в параметре `--project`.

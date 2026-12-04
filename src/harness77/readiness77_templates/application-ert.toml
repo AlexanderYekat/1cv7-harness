@@ -9,6 +9,10 @@ template = "report.ert"
 source = "test-module.1s"
 encoding = "utf-8"
 
+# Keep this directory empty when the test can use the stand configuration as is.
+[configuration]
+modules = "configuration"
+
 [[platform.tests]]
 name = "report-total"
 command = "execute"
