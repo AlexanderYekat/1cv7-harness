@@ -1,0 +1,277 @@
+[
+  {
+    "rule": "L7701",
+    "level": "error",
+    "bad": "Х = \"слово;",
+    "good": "Х = \"слово\";",
+    "compiles": false,
+    "position": [
+      4,
+      5
+    ]
+  },
+  {
+    "rule": "L7702",
+    "level": "error",
+    "bad": "Х = (1;",
+    "good": "Х = (1);",
+    "compiles": false,
+    "position": [
+      4,
+      5
+    ]
+  },
+  {
+    "rule": "L7703",
+    "level": "error",
+    "bad": "Продолжить;",
+    "good": "Пока А77 = 1 Цикл Продолжить; КонецЦикла;",
+    "compiles": false,
+    "position": [
+      4,
+      1
+    ]
+  },
+  {
+    "rule": "L7704",
+    "level": "warning",
+    "bad": "НетПодпрограммы77();",
+    "good": "Помощник77(1);",
+    "compiles": false,
+    "position": [
+      4,
+      1
+    ]
+  },
+  {
+    "rule": "L7705",
+    "level": "error",
+    "bad": "Помощник77();",
+    "good": "Помощник77(1);",
+    "compiles": false,
+    "position": [
+      4,
+      1
+    ]
+  },
+  {
+    "rule": "L7706",
+    "level": "error",
+    "bad": "ОбработкаПрерыванияПользователя();",
+    "good": "Помощник77(1);",
+    "compiles": false,
+    "position": [
+      4,
+      1
+    ]
+  },
+  {
+    "rule": "L7707",
+    "level": "warning",
+    "bad": "#Область Проверка",
+    "good": "// Проверка",
+    "compiles": false,
+    "position": [
+      4,
+      1
+    ]
+  },
+  {
+    "rule": "L7708",
+    "level": "error",
+    "bad": "Перем СтрДлина;",
+    "good": "Перем НашаДлина77;",
+    "compiles": false,
+    "position": [
+      4,
+      7
+    ]
+  },
+  {
+    "rule": "L7709",
+    "level": "warning",
+    "bad": "О77 = СоздатьОбъект(\"Операция\");\nО77.ПолучитьПроводку(1);",
+    "good": "О77 = СоздатьОбъект(\"Операция\");\nО77.ПолучитьПроводку();",
+    "compiles": true,
+    "position": [
+      5,
+      5
+    ]
+  },
+  {
+    "rule": "L7710",
+    "level": "warning",
+    "bad": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "good": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "compiles": true,
+    "position": [
+      4,
+      501
+    ]
+  },
+  {
+    "rule": "L7711",
+    "level": "warning",
+    "bad": "Х = НетПеременной77;",
+    "good": "НетПеременной77 = 1;\nХ = НетПеременной77;",
+    "compiles": false,
+    "position": [
+      4,
+      5
+    ]
+  },
+  {
+    "rule": "L7712",
+    "level": "warning",
+    "bad": "Х = Константа.Нет77;",
+    "good": "Х = Константа.АдресОрганизации;",
+    "compiles": true,
+    "position": [
+      4,
+      15
+    ]
+  },
+  {
+    "rule": "L7713",
+    "level": "warning",
+    "bad": "Х = СоздатьОбъект(\"Справочник.Нет77\");",
+    "good": "Х = СоздатьОбъект(\"Справочник.Банки\");",
+    "compiles": true,
+    "position": [
+      4,
+      19
+    ]
+  },
+  {
+    "rule": "L7714",
+    "level": "warning",
+    "bad": "О77 = СоздатьОбъект(\"Справочник.Банки\");\nК77 = О77; Х = К77.Нет77;",
+    "good": "О77 = СоздатьОбъект(\"Справочник.Банки\");\nК77 = О77; Х = К77.КоррСчет;",
+    "compiles": true,
+    "position": [
+      5,
+      20
+    ]
+  },
+  {
+    "rule": "L7715",
+    "level": "error",
+    "bad": "Если А77 = 1 КонецЕсли;",
+    "good": "Если А77 = 1 Тогда КонецЕсли;",
+    "compiles": false,
+    "position": [
+      4,
+      1
+    ]
+  },
+  {
+    "rule": "L7716",
+    "level": "error",
+    "bad": "Если А77 = 1 Тогда Иначе Иначе КонецЕсли;",
+    "good": "Если А77 = 1 Тогда Иначе КонецЕсли;",
+    "compiles": false,
+    "position": [
+      4,
+      26
+    ]
+  },
+  {
+    "rule": "L7717",
+    "level": "error",
+    "bad": "Если А77 ИЛИ (П77 = 2) Тогда КонецЕсли;",
+    "good": "Если (А77 = 1) ИЛИ (П77 = 2) Тогда КонецЕсли;",
+    "compiles": false,
+    "position": [
+      4,
+      6
+    ]
+  },
+  {
+    "rule": "L7718",
+    "level": "error",
+    "bad": "Х = ;",
+    "good": "Х = 1;",
+    "compiles": false,
+    "position": [
+      4,
+      3
+    ]
+  },
+  {
+    "rule": "L7719",
+    "level": "error",
+    "bad": "Х = 1\nУ77 = 2;",
+    "good": "Х = 1;\nУ77 = 2;",
+    "compiles": false,
+    "position": [
+      4,
+      6
+    ]
+  },
+  {
+    "rule": "L7720",
+    "level": "warning",
+    "bad": "Х = ОткрытьФорму(\"Отчет#\", П77, А77);\nХ = П77.Получить(\"Ответ\");",
+    "good": "Х = ОткрытьФорму(\"Отчет#\", П77, А77);\nХ = П77.Форма.Параметр.Получить(\"Ответ\");",
+    "compiles": true,
+    "position": [
+      5,
+      9
+    ]
+  },
+  {
+    "rule": "L7721",
+    "level": "error",
+    "bad": "Х = СтрДлина();",
+    "good": "Х = СтрДлина(\"Х\");",
+    "compiles": false,
+    "position": [
+      4,
+      5
+    ]
+  },
+  {
+    "rule": "L7722",
+    "level": "error",
+    "bad": "Х = Сообщить(1);",
+    "good": "Сообщить(1);",
+    "compiles": false,
+    "position": [
+      4,
+      5
+    ]
+  },
+  {
+    "rule": "L7723",
+    "level": "error",
+    "bad": "Перейти ~Другая;",
+    "good": "Перейти ~М; ~М: Х = 1;",
+    "compiles": false,
+    "position": [
+      4,
+      10
+    ]
+  },
+  {
+    "rule": "L7724",
+    "level": "warning",
+    "bad": "Если А77 = 1 Тогда Х = 7; КонецЕсли;\nП77 = Х;",
+    "good": "Если А77 = 1 Тогда Х = 7; Иначе Возврат; КонецЕсли;\nП77 = Х;",
+    "compiles": true,
+    "position": [
+      5,
+      7
+    ]
+  },
+  {
+    "rule": "L7725",
+    "level": "warning",
+    "bad": "З77 = СоздатьОбъект(\"Запрос\");\nХ = З77.Выполнить(\"Б = ; Группировка Б;\");",
+    "good": "З77 = СоздатьОбъект(\"Запрос\");\nХ = З77.Выполнить(\"Б = Справочник.Банки.ТекущийЭлемент; Группировка Б;\");",
+    "compiles": true,
+    "position": [
+      5,
+      22
+    ]
+  }
+]

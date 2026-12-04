@@ -22,7 +22,7 @@ from .ert_module import (DIALOG_STREAM, CompoundFile, ErtError, decode_dialog, d
 from .moxcel77 import area_names, form_table, worksheets
 from .report77 import BLOCKED, FAILED, PASSED, exit_code
 
-VERSION = '0.12.0'
+VERSION = '0.13.0'
 LIMITATIONS = [
     'Частичный разбор языка; отсутствие диагностик не означает успешную компиляцию 1С.',
     'Имена встроенных функций и методов — из каталога платформы 7.70.027; неизвестные вызовы '
@@ -35,12 +35,16 @@ LIMITATIONS = [
     'Имена объектов метаданных (L7712, L7713) проверяются только с метаданными базы: --metadata или '
     'модули самого 1Cv7.MD; имена форм, тексты запросов и строки вне аргументов функций — нет.',
     'Реквизиты (L7714) проверяются только у объекта, который переменная получает из '
-    'СоздатьОбъект("Справочник|Документ|Регистр.<Вид>"), у реквизитов объекта в его модуле 1Cv7.MD '
+    'СоздатьОбъект("Справочник|Документ|Регистр.<Вид>"), у локальных копий таких объектов, '
+    'у реквизитов объекта в его модуле 1Cv7.MD '
     'и далее по ссылочным реквизитам; реквизиты значений неизвестного типа — нет.',
     'Внутри Если, условие которого проверяет имя через Метаданные, L7712-L7714 об этом имени молчат; '
     'проверка, сохранённая в переменную или с выходом из процедуры, не распознаётся.',
     'Доступность известных встроенных функций в конкретном контексте модуля не проверяется.',
-    'Проводки, запросы и корректность бухгалтерского учета не проверяются.',
+    'Для известного текста Запрос.Выполнить проверяется пустой источник после = (L7725). '
+    'Динамический текст, остальной язык запросов, проводки и корректность бухгалтерского учета не проверяются.',
+    'L7724 предупреждает о чтении локальной переменной после условного присваивания. '
+    'Равносильность условий в разных операторах Если не устанавливается.',
 ]
 # Confirmed on 7.70.027 (docs/tasks/005-kudir-rules-acceptance.md): the 1C 7.7 module
 # compiler accepts much longer lines; the Configurator refused a 590-character one.
@@ -139,7 +143,8 @@ RETURN = {'возврат', 'return'}
 STATEMENT_OPENERS = IF | WHILE | RETURN | {
     'для', 'for', 'попытка', 'try', 'прервать', 'break', 'продолжить', 'continue', 'перейти', 'goto',
 }
-EXPRESSION_OPERATORS = {'+', '-', '*', '/', '=', '<', '>'}
+ARITHMETIC = {'+', '-', '*', '/', '%'}
+EXPRESSION_OPERATORS = ARITHMETIC | {'=', '<', '>'}
 TYPE_NAME = {'типзначениястр', 'valuetypestr'}
 CHANGE_CASE = {'врег', 'нрег', 'upper', 'lower'}
 
@@ -440,7 +445,9 @@ def _check_condition_headers(parsed: Parsed):
                 continue
             # Line endings and comments do not terminate a condition.
             if token.text == ';' or key in CONDITION_BOUNDARIES:
-                if not while_header:
+                if while_header:
+                    parsed.report(tokens[head], 'L7723', 'После условия Пока ожидается Цикл (Do).')
+                else:
                     missing_then(head)
                 head = None
 
@@ -451,8 +458,58 @@ def _check_condition_headers(parsed: Parsed):
         elif key in CONDITIONAL:
             head = index
 
-    if head is not None and tokens[head].key not in WHILE:
-        missing_then(head)
+    if head is not None:
+        if tokens[head].key in WHILE:
+            parsed.report(tokens[head], 'L7723', 'После условия Пока ожидается Цикл (Do).')
+        else:
+            missing_then(head)
+
+
+def _check_control_syntax(parsed: Parsed):
+    """Check bounded expressions, counted-loop headers and procedure-local labels."""
+    tokens = parsed.tokens
+    for begin, end, _ in scopes(parsed):
+        labels, jumps = set(), []
+        for i in range(begin, end):
+            t = tokens[i]
+            if i in parsed.header_tokens or i > begin and tokens[i - 1].text == '.':
+                continue
+            prev = tokens[i - 1] if i > begin else None
+            if t.text in ARITHMETIC and prev and prev.text in ARITHMETIC:
+                parsed.report(t, 'L7723', 'Между арифметическими операторами ожидается операнд.')
+            elif t.key in THEN | DO and prev and prev.text in EXPRESSION_OPERATORS:
+                parsed.report(prev, 'L7723', f'Перед {t.text} ожидается операнд.')
+            elif t.key in ('для', 'for'):
+                j = i + 1
+                while j < end and tokens[j].text != ';':
+                    if tokens[j].key in CONDITION_BOUNDARIES and tokens[j-1].text != '.':
+                        break
+                    j = parsed.pairs.get(j, j) + 1
+                if j == end or tokens[j].key not in DO:
+                    parsed.report(t, 'L7723', 'Заголовок Для должен заканчиваться Цикл (Do).')
+                    continue
+                head = tokens[i + 1:j]
+                divider = next((k for k, part in enumerate(head) if part.key in ('по', 'to')
+                                and k and head[k-1].text != '.'), None)
+                if (len(head) < 2 or head[0].kind != 'id' or head[1].text != '='
+                        or divider is None):
+                    parsed.report(t, 'L7723', 'Ожидается Для <счётчик> = <начало> По <конец> Цикл.')
+                elif divider == 2 or divider == len(head) - 1:
+                    parsed.report(head[divider], 'L7723', 'По разделяет два выражения границ цикла.')
+            elif t.key in ('перейти', 'goto'):
+                if i + 2 < end and tokens[i+1].text == '~' and tokens[i+2].kind == 'id':
+                    jumps.append(tokens[i+2])
+                else:
+                    parsed.report(t, 'L7723', 'После Перейти ожидается ~ИмяМетки.')
+            elif (t.text == '~' and i + 2 < end and tokens[i+1].kind == 'id'
+                  and tokens[i+2].text == ':'):
+                name = tokens[i+1]
+                if name.key in labels:
+                    parsed.report(name, 'L7723', f'Метка ~{name.text} уже определена.')
+                labels.add(name.key)
+        for name in jumps:
+            if name.key not in labels:
+                parsed.report(name, 'L7723', f'Метка ~{name.text} не определена в этой подпрограмме.')
 
 
 def _statement_head(parsed: Parsed, start: int) -> tuple[str | None, int]:
@@ -575,7 +632,12 @@ def parse(source: Source) -> Parsed:
     for i, token in enumerate(tokens):
         if token.kind != 'punct':
             continue
-        if token.text in ('(', '['):
+        if token.text == ';':
+            # A bracket pair cannot cross statements, even on a malformed input.
+            for opening in stack:
+                result.report(tokens[opening], 'L7702', f'Не закрыта скобка {tokens[opening].text}.')
+            stack.clear()
+        elif token.text in ('(', '['):
             stack.append(i)
         elif token.text in (')', ']'):
             expected = '(' if token.text == ')' else '['
@@ -641,8 +703,10 @@ def parse(source: Source) -> Parsed:
         key = token.key
         if key in IF:
             blocks.append(_Block('if', token))
-        elif key in DO:
+        elif key in WHILE or key in ('для', 'for'):
             blocks.append(_Block('loop', token))
+        elif key in DO and (not blocks or blocks[-1].kind != 'loop'):
+            result.report(token, 'L7723', f'{token.text} вне заголовка цикла.')
         elif key in ('попытка', 'try'):
             blocks.append(_Block('try', token))
         elif key in CLOSE:
@@ -680,6 +744,7 @@ def parse(source: Source) -> Parsed:
         result.report(block.token, 'L7703', f'Не закрыт блок {block.token.text} ({block.kind}).')
     _check_condition_headers(result)
     _check_statement_expressions(result)
+    _check_control_syntax(result)
     return result
 
 
@@ -859,9 +924,8 @@ def check_line_length(parsed: Parsed):
         if len(line) > LINE_LIMIT:
             parsed.diagnostics.append(Diagnostic(
                 parsed.source.path, parsed.source.module, number, LINE_LIMIT + 1, 'L7710', 'warning',
-                f'Длина строки {len(line)} больше защитного предела {LINE_LIMIT}. Конфигуратор 7.7 '
-                'отказывает в такой строке («Одна из строк исходного текста превышает допустимые '
-                'размеры»), исполнение её принимает; разбейте выражение на несколько строк.'))
+                f'Длина строки {len(line)} больше защитного порога {LINE_LIMIT}. В Конфигураторе 7.7 '
+                'зафиксирован отказ на строке длиной 590 символов. Разбейте выражение на несколько строк.'))
 
 
 def check_declarations(parsed: Parsed, catalog: Catalog, known: set[str], strict=False, complete=False):
@@ -1035,10 +1099,21 @@ def _type_test_edges(parsed, start, end, on_true, on_false):
     return [(on_true, safe[True]), (on_false, safe[False])]
 
 
-def _form_parameter_branches(parsed, begin, end):
+def _flow_branches(parsed, begin, end, *, refine_types=True):
     """Token successors and any receiver types proven on those edges."""
     tokens = parsed.tokens
     edges, conditionals, loops, attempts = {}, [], [], []
+    def split(start, stop, yes, no):
+        if refine_types:
+            return _type_test_edges(parsed, start, stop, yes, no)
+        left, right = _ungroup(parsed, start, stop)
+        if (right == left + 3 and tokens[left+1].text == '='
+                and all(t.kind == 'number' and t.text.isdecimal() and len(t.text) <= 15
+                        for t in (tokens[left], tokens[left+2]))):
+            same = int(tokens[left].text) == int(tokens[left+2].text)
+            return [(yes if same else no, None)]
+        return [(yes, None), (no, None)]
+
     for i in range(begin, end):
         key = tokens[i].key
         if i > begin and tokens[i-1].text == '.':
@@ -1051,7 +1126,7 @@ def _form_parameter_branches(parsed, begin, end):
             markers = conditionals.pop() + [i]
             for head, then, following in zip(markers, markers[1:], markers[2:]):
                 if tokens[head].key in IF | ELSIF and tokens[then].key in THEN:
-                    edges[then] = _type_test_edges(parsed, head + 1, then, then + 1, following + 1)
+                    edges[then] = split(head + 1, then, then + 1, following + 1)
                 if tokens[then].key in ELSE | ELSIF:
                     edges[then] = [(i + 1, None)]
         elif key in WHILE | {'для', 'for'}:
@@ -1063,7 +1138,7 @@ def _form_parameter_branches(parsed, begin, end):
             edges[i] = [(head, None)]
             for at in markers:
                 if tokens[at].key in DO:
-                    edges[at] = _type_test_edges(parsed, head + 1, at, at + 1, i + 1)
+                    edges[at] = split(head + 1, at, at + 1, i + 1)
                 else:
                     target = head if tokens[at].key in ('продолжить', 'continue') else i + 1
                     edges[at] = [(target, None)]
@@ -1122,7 +1197,7 @@ def check_form_parameters(parsed: Parsed, own):
 
         if not opened or not reads:
             continue
-        edges = _form_parameter_branches(parsed, begin, end)
+        edges = _flow_branches(parsed, begin, end)
         # A join takes the union: a warning needs just one path from an open to this read.
         incoming = {begin: set()}
         pending = deque([begin])
@@ -1254,13 +1329,11 @@ def metadata_guards(tokens: list[Token]) -> list[tuple[int, int, set]]:
 
 
 def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set[str], strict=False,
-                     *, attribute_sites=None):
+                     *, reaching, attribute_sites=None):
     """L7714: an attribute of an object made by СоздатьОбъект("<Тип>.<Вид>") absent from the base's metadata.
 
-    A name holds the object when every assignment to it in its scope is that call with one
-    kind: a local of a procedure or of the main program, or a module variable assigned only
-    so in every procedure. A parameter, a loop counter, a form attribute, a global name or a
-    name passed whole to a procedure of the module may hold anything else and is not followed.
+    Local variables use reaching object creations (including aliases). Module variables
+    shared by procedures retain the all-assignments, single-kind fallback.
     Reference attributes lead on: Док.Сотрудник.Должность checks the catalog of Сотрудник.
     In a module of an object (task 020) its own reference attributes start the chain bare:
     Контрагент.ИНН in a document module checks the catalog of Контрагент.
@@ -1370,36 +1443,58 @@ def check_attributes(parsed: Parsed, catalog: Catalog, own: set[str], known: set
                 continue
             (cls, kind), via = owned[key[1]].target, f' (реквизит {tokens[i].text})'
             origin = f'{tokens[i].text} — реквизит {owner[0]}.{owner[1]}, чей это модуль'
+            variants = {(cls, kind): (via, origin)}
+        elif i in reaching:
+            variants = {}
+            for cls, kind, made in reaching[i]:
+                origin = f'{tokens[i].text} — СоздатьОбъект("{cls}.{kind}") в строке {tokens[made].line}'
+                variants.setdefault((cls, kind), ('', origin))
         elif held.get(key):
             cls, kind, made = held[key]
-            via, origin = '', f'{tokens[i].text} — СоздатьОбъект("{cls}.{kind}") в строке {made.line}'
+            variants = {(cls, kind): ('', f'{tokens[i].text} — СоздатьОбъект("{cls}.{kind}") в строке {made.line}')}
         else:
             continue
         j, path = i, [tokens[i].text]
-        while (follows(j + 1, '.') and j + 2 < len(tokens) and tokens[j+2].kind == 'id'
+        while (variants and follows(j + 1, '.') and j + 2 < len(tokens) and tokens[j+2].kind == 'id'
                and not follows(j + 3, '(')):
             name = tokens[j+2]
             path.append(name.text)
             parsed.attributes_checked += 1
-            if name.key in catalog.object_attributes[cls]:
-                break
-            attribute = metadata.attributes(cls, kind).get(name.key)
-            if attribute is None and parsed.is_guarded(i, {(None, name.key)}):
-                break
-            if attribute_sites is not None:
-                sites = attribute_sites.get((cls, kind.casefold(), name.key))
-                if sites is not None:
-                    sites.add(AttributeSite(parsed.source.path, parsed.source.module, name.line,
-                                            name.column, procedure, '.'.join(path)))
-            if attribute is None:
-                parsed.report(name, 'L7714', f'{".".join(path)}: у объекта {cls}.{kind}{via} в метаданных '
-                              f'{base} нет реквизита {name.text}; {origin}. 1С 7.7 загружает модуль, '
-                              'а исполнение строки прерывает «Поле агрегатного объекта не обнаружено '
+            missing, next_types = [], {}
+            unresolved = False
+            guarded = None
+            for (cls, kind), (via, origin) in variants.items():
+                if name.key in catalog.object_attributes[cls]:
+                    unresolved = True
+                    continue
+                attribute = metadata.attributes(cls, kind).get(name.key)
+                if attribute is None:
+                    if guarded is None:
+                        guarded = parsed.is_guarded(i, {(None, name.key)})
+                    if guarded:
+                        continue
+                if attribute_sites is not None:
+                    sites = attribute_sites.get((cls, kind.casefold(), name.key))
+                    if sites is not None:
+                        sites.add(AttributeSite(parsed.source.path, parsed.source.module, name.line,
+                                                name.column, procedure, '.'.join(path)))
+                if attribute is None:
+                    missing.append((f'{cls}.{kind}{via}', origin))
+                    continue
+                if attribute.target:
+                    next_types[attribute.target] = (f' (реквизит {name.text})', origin)
+                else:
+                    unresolved = True
+            if missing:
+                types = ', '.join(item[0] for item in missing)
+                prefix = 'у объекта' if len(variants) == 1 else 'для возможных типов'
+                parsed.report(name, 'L7714', f'{".".join(path)}: {prefix} {types} в метаданных '
+                              f'{base} нет реквизита {name.text}; {missing[0][1]}. Для такого объекта '
+                              'исполнение строки прерывает «Поле агрегатного объекта не обнаружено '
                               f'({name.text})».', severity)
+            if unresolved:
                 break
-            if attribute.target is None:
-                break
-            (cls, kind), via = attribute.target, f' (реквизит {name.text})'
+            variants = next_types
             j += 2
 
 
@@ -1713,6 +1808,8 @@ def _checked_module(source: Source, role: str, global_module: str | None) -> dic
 def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
             attribute_sites: dict[tuple[str, str, str], set[AttributeSite]] | None = None) -> dict:
     """Optionally collect attribute sites for selected (class, folded object, folded member) keys."""
+    from .lint_flow77 import reaching_objects
+
     parsed = [parse(source) for source in sources]
     external = [parse(source) for source in global_sources]
     # A local form's exported function is NOT a global function of the infobase.
@@ -1760,7 +1857,8 @@ def analyze(sources: list[Source], global_sources=(), allow=(), strict=False, *,
         complete = src.dialog is not None and global_context == 'configuration'
         check_declarations(item, catalog, visible_names | owner_names(src, catalog), strict, complete)
         check_metadata_names(item, catalog, own, strict)
-        check_attributes(item, catalog, own, visible_names, strict, attribute_sites=attribute_sites)
+        reaching = reaching_objects(item, catalog, own, visible_names | owner_names(src, catalog))
+        check_attributes(item, catalog, own, visible_names, strict, reaching=reaching, attribute_sites=attribute_sites)
         diagnostics.extend(item.diagnostics)
     diagnostics.sort(key=lambda d: (d.path, d.module, d.line, d.column, d.rule))
     skipped_checks = [skipped_declaration_check(item.source) for item in parsed if item.source.dialog is None]
