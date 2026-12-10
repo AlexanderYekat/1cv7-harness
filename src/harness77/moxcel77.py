@@ -19,8 +19,8 @@ import re
 import struct
 
 SIGNATURE = b"MOXCEL"
-WORKSHEET = re.compile(r'\{"Moxcel\.Worksheet","(Page\.\d+)","([^"]*)"')
-MOXEL_NAME = re.compile(r'\{"MoxelName","([^"]*)"')
+WORKSHEET = re.compile(r'\{"Moxcel\.Worksheet","(Page\.[0-9A-Fa-f]+)","((?:[^"]|"")*)"')
+MOXEL_NAME = re.compile(r'\{"MoxelName","((?:[^"]|"")*)"')
 # Kinds of areas are small numbers; a larger first field means a misread, not an area.
 MAX_KIND = 16
 ENTRY = 28
@@ -74,11 +74,11 @@ def area_names(raw):
 
 def worksheets(contents):
     """(stream name, title) of each worksheet a Container.Contents lists, in its order."""
-    return WORKSHEET.findall(contents.decode("cp1251", "replace"))
+    return [(page, title.replace('""', '"')) for page, title in WORKSHEET.findall(contents.decode("cp1251", "replace"))]
 
 
 def form_table(contents, profile):
     """The stream name of the worksheet Container.Profile names as the form's table, or None."""
     match = MOXEL_NAME.search(profile.decode("cp1251", "replace"))
     titles = {title: page for page, title in worksheets(contents)}
-    return titles.get(match.group(1)) if match else None
+    return titles.get(match.group(1).replace('""', '"')) if match else None

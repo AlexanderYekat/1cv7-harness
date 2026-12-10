@@ -1,0 +1,7 @@
+{
+  "cells": {
+    "R1C1": {"text": "Акт передачи", "style": {"bold": true, "font_size": 14}},
+    "R2C1": "Получатель",
+    "R2C2": {"text": "Отдел 42", "style": {"italic": true}}
+  }
+}

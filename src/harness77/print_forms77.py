@@ -207,6 +207,7 @@ def profile_forms(rows, directory):
 
 
 def main(argv=None):
+    from . import print_layout77
     parser = argparse.ArgumentParser(prog="harness77 print-form", description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="Прочитать регистрации ExtForms/PrnForms")
@@ -218,14 +219,17 @@ def main(argv=None):
     install.add_argument("--document", action="append", required=True, help="Документ.<Имя>, можно повторить")
     install.add_argument("--title", help="Название в списке печатных форм")
     install.add_argument("--button", help="Заголовок кнопки после выбора формы")
+    print_layout77.add_commands(commands)
     args = parser.parse_args(argv)
     try:
         if args.command == "list":
             result = registrations(args.base, args.document)
-        else:
+        elif args.command == "register":
             result = register(args.base, PrintForm.load(args.ert, args.document, args.title, args.button))
+        else:
+            result = print_layout77.run(args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+        return int(args.command == "check" and not result["passed"])
     except (OSError, ValueError, ErtError, struct.error) as error:
         print(f"print-form: {error}", file=sys.stderr)
         return 2

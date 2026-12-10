@@ -1,0 +1,22 @@
+schema_version = 1
+
+[project]
+id = "print-layout"
+
+[build]
+template = "updated.ert"
+source = "module.1s"
+encoding = "utf-8"
+
+[[platform.tests]]
+name = "открыть-акт"
+command = "execute"
+expect = "passed"
+expect_value = "Отдел 42"
+
+[deadlines]
+open_timeout_s = 90
+calculation_timeout_s = 50
+cancel_timeout_s = 15
+shutdown_timeout_s = 30
+total_timeout_s = 200

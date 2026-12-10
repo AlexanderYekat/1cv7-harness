@@ -1,0 +1,9 @@
+{
+  "cells": {
+    "R1C1": {"text": "Акт", "style": {"bold": true, "font_size": 14}},
+    "R2C1": {"text": "Получатель"},
+    "R2C2": {"text": "Получатель77", "kind": "expression"}
+  },
+  "sections": {"rows": {"Шапка": [1, 1], "Строка": [2, 2]}},
+  "page": {"footer": "Архив"}
+}
