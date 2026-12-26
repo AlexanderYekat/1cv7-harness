@@ -1,6 +1,7 @@
 """MCP server on stdio: the CLI operations as tools (task 014).
 
-Each tool is one CLI command. A call runs ``python -m harness77 <command> ...`` in a
+Except for the in-process project-status, each tool is one CLI command.
+A CLI call runs ``python -m harness77 <command> ...`` in a
 child process with the tool's arguments mapped to the command's keys, so it returns
 exactly what the CLI prints: the exit code, stdout and stderr (parsed when the
 operation wrote JSON). The server holds no rules of its own. Only JSON-RPC goes to
@@ -8,6 +9,7 @@ stdout, one message per line; the server's own log goes to stderr.
 """
 
 import argparse
+from functools import cached_property
 import json
 import os
 from pathlib import Path
@@ -19,7 +21,7 @@ import threading
 import time
 from uuid import UUID
 
-from . import __version__
+from . import __version__, project_status77
 from .progress77 import MCP_PROGRESS_ENV, SUITE_PROGRESS_SUFFIX, read_suite_progress
 from .report77 import SCHEMA_VERSION, sha256_bytes
 
@@ -37,11 +39,13 @@ CHILD = (sys.executable, *(("-I", "-B") if sys.flags.isolated else ()), "-m", "h
 INSTRUCTIONS = """\
 harness77 — проверка разработки для 1С 7.7: статический анализ модулей, разбор протокола \
 компилятора, извлечение и сборка ERT с формой, полный цикл проверки настоящей 1С (run), \
-сравнение снимков формы. Каждый инструмент — команда CLI `harness77 <команда>` с теми же \
+сравнение снимков формы. Начните с `project-status` без аргументов. Он показывает версии, \
+настроенные режимы и причины блокировки разрешённого проекта без запуска и проверки 1С. \
+Остальные инструменты — команды CLI `harness77 <команда>` с теми же \
 ключами. Ответ содержит код выхода и JSON операции. Код 0 означает успех, код 1 — дефект \
 кода или провал теста, код 2 — ошибка входа, инфраструктуры или неполная проверка (isError). Для `run` и `suite` \
 коды 0 и 1 требуют корректной итоговой сводки. Относительные \
-пути — от рабочего каталога сервера: {cwd}. Выход (output) — только новый файл или каталог: \
+пути отсчитываются от рабочего каталога сервера. Выход (output) — только новый файл или каталог: \
 существующие не перезаписываются. run запускает 1С на базе стенда и может идти десятки минут; \
 отмена запроса отменяет запуск. Утверждение визуальных эталонов и построение каталога \
 платформы — только через CLI."""
@@ -111,16 +115,17 @@ class Arg:
 
 class Tool:
     def __init__(self, name, title, command, description, args, *, read_only, destructive=False,
-                 cancel_file=False):
+                 cancel_file=False, output_schema=OUTPUT_SCHEMA):
         self.name, self.title, self.command, self.description, self.args = name, title, command, description, args
         self.read_only, self.destructive, self.cancel_file = read_only, destructive, cancel_file
+        self.output_schema = output_schema
 
     def describe(self):
         return {"name": self.name, "title": self.title, "description": self.description,
                 "inputSchema": {"type": "object", "properties": {a.name: a.schema() for a in self.args},
                                 "required": [a.name for a in self.args if a.required],
                                 "additionalProperties": False},
-                "outputSchema": OUTPUT_SCHEMA,
+                "outputSchema": self.output_schema,
                 "annotations": {"title": self.title, "readOnlyHint": self.read_only,
                                 "destructiveHint": self.destructive, "idempotentHint": self.read_only,
                                 "openWorldHint": False}}
@@ -167,6 +172,10 @@ def _tis_args(upgrade):
 
 
 TOOLS = (
+    Tool("project-status", "Возможности текущего проекта", None,
+         "Версии и доступность режимов по настройкам явно разрешённого проекта. "
+         "Только чтение, без подготовки окружения, запуска и проверки 1С.",
+         [], read_only=True, output_schema=project_status77.OUTPUT_SCHEMA),
     Tool("lint", "Статический анализ 1С 7.7", ("lint", "--format=json"),
          "Статический анализ модулей 1С 7.7 (lint77): текст TXT/1S/BSL, модуль ERT или модули 1Cv7.MD; "
          "JSON с диагностиками L77xx, контекстом каждого модуля в checked_modules и пропусками в skipped_checks. "
@@ -481,11 +490,20 @@ class Call:
         self.withdrawn = threading.Event()  # the client cancelled: no response is sent
 
 
+class StatusCall(Call):
+    def __init__(self, request_id, tool, params, protocol_version):
+        # Keep only the validation decision and the version negotiated at dispatch.
+        super().__init__(request_id, tool, {}, None)
+        self.protocol_version = protocol_version
+        self.valid_arguments = params.get("arguments", {}) == {} and params.keys() <= {"name", "arguments", "_meta"}
+
+
 class Server:
     def __init__(self, reader, writer, *, child=CHILD, cwd=None, progress_interval=PROGRESS_INTERVAL_S, log=None):
         self.reader, self.writer = reader, writer
         self.child = list(child)
-        self.cwd = str(Path(cwd or os.getcwd()).resolve())
+        self.project_root = Path(cwd or os.getcwd()).absolute()
+        self.protocol_version = PROTOCOL_VERSIONS[0]
         self.progress_interval = progress_interval
         self.log = log or sys.stderr
         self.state = threading.Lock()
@@ -493,18 +511,20 @@ class Server:
         self.calls, self.workers = {}, []
         self.broken = False
         self.cancel_dir, self.counter = None, 0
-        # Only project launcher sessions opt into marker gating. Direct MCP stays
-        # an explicit invocation. No global registration or watcher is installed.
-        activation = os.environ.get('HARNESS77_LOCAL_CONFIG')
-        self.local = None
-        if activation:
-            from .local_launcher77 import Local
-            self.local = Local(activation)
-            self.local.load()
+        # Capture the launcher's choice, but don't resolve or open its config
+        # during discovery. project-status always checks permission first.
+        self.activation = os.environ.get('HARNESS77_LOCAL_CONFIG')
+        if self.activation:
             self.child = [sys.executable, '-I', '-B', '-m', 'harness77']
 
+    @cached_property
+    def cwd(self):
+        # Only CLI calls need a resolved cwd. Discovery and status must not
+        # follow a link at the server root before validating the marker.
+        return str(self.project_root.resolve())
+
     def serve(self):
-        self._log(f"started {__version__}, cwd {self.cwd}")
+        self._log(f"started {__version__}")
         try:
             for line in self.reader:
                 if line.strip():
@@ -557,15 +577,21 @@ class Server:
             return self._error(None, -32600, "Invalid Request")
         if isinstance(request_id, bool) or not isinstance(request_id, (str, int)):
             return self._error(None, -32600, "Invalid Request: id must be a string or an integer")
+        # The protocol reader alone dispatches requests. Reject a busy id
+        # before any immediate reply, session change or Local lookup.
+        with self.state:
+            busy = request_id in self.calls
+        if busy:
+            return self._error(request_id, -32600, "Invalid Request: the id is already in use")
         if not isinstance(params, dict):
             return self._error(request_id, -32602, "Invalid params: an object is expected")
         if method == "initialize":
             requested = params.get("protocolVersion")
-            version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+            self.protocol_version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
             return self._reply(request_id, {
-                "protocolVersion": version, "capabilities": {"tools": {"listChanged": False}},
+                "protocolVersion": self.protocol_version, "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "harness77", "title": "harness77 — 1С 7.7", "version": __version__},
-                "instructions": INSTRUCTIONS.format(cwd=self.cwd)})
+                "instructions": INSTRUCTIONS})
         if method == "ping":
             return self._reply(request_id, {})
         if method == "tools/list":
@@ -581,54 +607,71 @@ class Server:
             if isinstance(request_id, (str, int)) and not isinstance(request_id, bool):
                 with self.state:
                     call = self.calls.get(request_id)
-                if call is not None:
-                    self._log(f"request {request_id!r} cancelled by the client: {params.get('reason')}")
+                    if call is None:
+                        return
                     call.withdrawn.set()
                     call.stop.set()
+                if not isinstance(call, StatusCall):
+                    self._log(f"request {request_id!r} cancelled by the client: {params.get('reason')}")
 
     def _start(self, request_id, params):
-        if self.local is not None and not self.local.enabled():
-            return self._reply(request_id, _tool_error('disabled: harness77.txt is absent; no harness operation performed'))
-        tool = TOOLS_BY_NAME.get(params.get("name"))
+        name = params.get("name")
+        tool = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
         if tool is None:
-            return self._error(request_id, -32602, f"Unknown tool: {params.get('name')}")
+            return self._error(request_id, -32602, f"Unknown tool: {name}")
+        if tool.name == "project-status":
+            return self._schedule(StatusCall(request_id, tool, params, self.protocol_version))
+        # Explicit arguments do not bypass the live launcher's permission or pin.
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if self.activation:
+            # Resolve only omitted arguments. Even an invalid explicit value
+            # belongs to Tool.argv's validation, never to the default profile.
+            roles = {"run": ("project", "stand"), "suite": ("suite", "stand")}.get(tool.name, ())
+            missing = tuple(key for key in roles if key not in arguments) if isinstance(arguments, dict) else ()
+            try:
+                defaults = project_status77.launcher_defaults(self.project_root, self.activation, missing)
+            except project_status77.ConnectionBlocked as error:
+                state = "disabled" if error.code == "disabled" else f"blocked ({error.code})"
+                return self._reply(request_id, _tool_error(f"{state}: {project_status77.REASONS[error.code]}"))
+            if roles and isinstance(arguments, dict):
+                arguments = {**defaults, **arguments}
+                arguments.setdefault('output_root', str(self.project_root / '.harness77' / 'results'))
         meta = params.get("_meta")
         token = meta.get("progressToken") if isinstance(meta, dict) else None
-        arguments = params.get("arguments")
-        if self.local is not None and (arguments is None or isinstance(arguments, dict)):
-            try:
-                defaults = self.local.bindings()
-            except (OSError, ValueError, KeyError, TypeError):
-                return self._reply(request_id, _tool_error('blocked: bound project/stand profiles unavailable'))
-            keys = ('project', 'stand') if tool.name in ('run', 'doctor') else ('suite', 'stand') if tool.name == 'suite' else ()
-            arguments = {**{k: defaults[k] for k in keys if k in defaults}, **(arguments or {})}
-            if tool.name in ('run', 'suite'):
-                arguments.setdefault('output_root', str(self.local.home / 'results'))
-        call = Call(request_id, tool, {} if arguments is None else arguments, token)
+        return self._schedule(Call(request_id, tool, arguments, token))
+
+    def _schedule(self, call):
         with self.state:
             self.workers = [worker for worker in self.workers if worker.is_alive()]
-            if request_id in self.calls:
-                busy = True
-            else:
-                busy = False
-                self.calls[request_id] = call
-                worker = threading.Thread(target=self._run, args=(call,), name=f"harness77-mcp-{request_id}")
-                self.workers.append(worker)
-        if busy:
-            return self._error(request_id, -32600, "Invalid Request: the id is already in use")
+            self.calls[call.id] = call
+            worker = threading.Thread(target=self._run, args=(call,), name=f"harness77-mcp-{call.id}")
+            self.workers.append(worker)
         worker.start()
         return None
 
     def _run(self, call):
+        if isinstance(call, StatusCall):
+            # File access and profile validation must not stall the protocol reader.
+            try:
+                status = project_status77.read_status(self.project_root, self.activation, call.protocol_version,
+                                                      valid_arguments=call.valid_arguments)
+            except Exception:
+                status = project_status77.status_result(call.protocol_version, "status_unavailable")
+            result = {"structuredContent": status, "isError": status["status"] != "configured",
+                      "content": [{"type": "text", "text": json.dumps(status, ensure_ascii=False)}]}
+        else:
+            try:
+                result = self._execute(call)
+            except Exception as error:  # A request is never left without an answer.
+                result = _tool_error(f"{type(error).__name__}: {error}")
         try:
-            result = self._execute(call)
-        except Exception as error:  # A request is never left without an answer.
-            result = _tool_error(f"{type(error).__name__}: {error}")
-        with self.state:
-            self.calls.pop(call.id, None)
-        if call.withdrawn.is_set():
-            return
-        self._reply(call.id, result)
+            if not call.withdrawn.is_set():
+                self._reply(call.id, result)
+        finally:
+            with self.state:
+                self.calls.pop(call.id, None)
 
     def _execute(self, call):
         try:

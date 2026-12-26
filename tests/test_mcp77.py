@@ -144,16 +144,23 @@ class ServerProcessTests(unittest.TestCase):
         self.assertEqual(result["protocolVersion"], "2025-06-18")
         self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}})
         self.assertEqual(result["serverInfo"]["version"], __version__)
-        self.assertIn(str(self.root.resolve()), result["instructions"])
+        self.assertIn("project-status", result["instructions"])
+        self.assertNotIn(str(self.root.resolve()), result["instructions"])
         unknown = self.client.request("initialize", {"protocolVersion": "1999-01-01", "capabilities": {},
                                                      "clientInfo": {"name": "tests", "version": "1"}})
         self.assertEqual(unknown["result"]["protocolVersion"], mcp77.PROTOCOL_VERSIONS[0])
 
     def test_tools_list(self):
         tools = {tool["name"]: tool for tool in self.client.request("tools/list")["result"]["tools"]}
-        self.assertEqual(list(tools), ["lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
+        self.assertEqual(list(tools), ["project-status", "lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
                                        "md-extract", "md-plan", "md-build", "tis-check", "tis-upgrade",
                                        "run", "suite", "visual-compare"])
+        status = tools.pop("project-status")
+        self.assertTrue(status["annotations"]["readOnlyHint"])
+        self.assertEqual(status["inputSchema"], {"type": "object", "properties": {}, "required": [],
+                                                 "additionalProperties": False})
+        self.assertIn("modes", status["outputSchema"]["required"])
+        self.assertNotIn("argv", status["outputSchema"]["properties"])
         for tool in tools.values():
             self.assertFalse(tool["inputSchema"]["additionalProperties"])
             self.assertEqual(tool["outputSchema"], mcp77.OUTPUT_SCHEMA)
