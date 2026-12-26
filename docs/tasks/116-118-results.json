@@ -1,0 +1,249 @@
+{
+  "platform_version": "7.70.027",
+  "release": "7.70.970",
+  "md_build": {
+    "platform_checked": false,
+    "changed_modules": 3,
+    "changed_forms": 2,
+    "unchanged_modules": 364,
+    "unchanged_forms": 311,
+    "verification": {
+      "disk_readback": true,
+      "changed_modules": true,
+      "changed_dialogs": true,
+      "other_streams": true,
+      "directory_metadata": true,
+      "metadata_stream": true,
+      "inputs_unchanged": true
+    },
+    "plan_matches_output": true,
+    "requires_reorganization": true
+  },
+  "tis_upgrade": {
+    "status": "passed",
+    "stage": "complete",
+    "files_checked": true,
+    "platform_checked": true,
+    "loaded": true,
+    "reorganized": true,
+    "enterprise_checked": true,
+    "cards": 8,
+    "receipt_buttons": [
+      "Сканировать марку",
+      "Закрыть"
+    ],
+    "scenarios": {
+      "group-1": {
+        "status": "passed"
+      },
+      "group-2": {
+        "status": "passed"
+      },
+      "group-3": {
+        "status": "passed"
+      },
+      "group-4": {
+        "status": "passed"
+      },
+      "group-5": {
+        "status": "passed"
+      },
+      "group-6": {
+        "status": "passed"
+      },
+      "clear": {
+        "status": "passed"
+      },
+      "reselect": {
+        "status": "passed"
+      },
+      "picker-two": {
+        "status": "passed"
+      },
+      "cancel": {
+        "status": "passed"
+      },
+      "manual-input": {
+        "status": "passed"
+      },
+      "retry": {
+        "status": "passed"
+      },
+      "duplicate": {
+        "status": "passed"
+      },
+      "manual": {
+        "status": "passed"
+      },
+      "barcode": {
+        "status": "passed"
+      },
+      "ordinary": {
+        "status": "passed"
+      },
+      "return": {
+        "status": "passed"
+      },
+      "manual-button": {
+        "status": "passed"
+      },
+      "old": {
+        "status": "passed"
+      }
+    },
+    "answers": [
+      {
+        "dialog": "Сканируйте марку. Пропуск — Отмена или Esc",
+        "message": "WM_KEYDOWN/WM_KEYUP",
+        "closed": true,
+        "response": "Escape"
+      },
+      {
+        "dialog": "Сканируйте марку. Пропуск — Отмена или Esc",
+        "message": "WM_COMMAND/BN_CLICKED",
+        "closed": true,
+        "response": "Отмена"
+      },
+      {
+        "dialog": "Отсканируйте марку товара",
+        "message": "WM_COMMAND/BN_CLICKED",
+        "closed": true,
+        "response": "OK"
+      },
+      {
+        "dialog": "Отсканируйте марку товара",
+        "message": "WM_KEYDOWN/WM_KEYUP",
+        "closed": true,
+        "response": "Escape"
+      },
+      {
+        "dialog": "Отсканируйте марку товара",
+        "message": "WM_COMMAND/BN_CLICKED",
+        "closed": true,
+        "response": "OK"
+      },
+      {
+        "dialog": "Марка не добавлена: марка уже есть в чеке (строка 1)",
+        "message": "WM_COMMAND/BN_CLICKED",
+        "closed": true,
+        "response": "OK"
+      },
+      {
+        "dialog": "Сканируйте марку. Пропуск — Отмена или Esc",
+        "message": "WM_COMMAND/BN_CLICKED",
+        "closed": true,
+        "response": "Отмена"
+      },
+      {
+        "dialog": "Сканируйте марку. Пропуск — Отмена или Esc",
+        "message": "WM_KEYDOWN/WM_KEYUP",
+        "closed": true,
+        "response": "Escape"
+      },
+      {
+        "dialog": "Отсканируйте марку товара",
+        "message": "WM_COMMAND/BN_CLICKED",
+        "closed": true,
+        "response": "OK"
+      },
+      {
+        "dialog": "Сохранить Документ?",
+        "message": "WM_COMMAND/BN_CLICKED",
+        "closed": true,
+        "response": "Нет"
+      }
+    ],
+    "diagnostics": [],
+    "source_unchanged": true,
+    "cleanup": {
+      "removed": true,
+      "error": null,
+      "errors": 0
+    },
+    "old_groups_empty": true,
+    "unchanged_record_counts": [
+      20437,
+      23703,
+      1304,
+      1985
+    ],
+    "instrumentation": {
+      "schema_unchanged": true,
+      "dialogs_unchanged": true,
+      "original_lines_retained": true
+    }
+  },
+  "negative": {
+    "rejected": {
+      "stage": "plan",
+      "status": "blocked",
+      "platform_checked": false,
+      "loaded": false,
+      "reorganized": false,
+      "source_unchanged": true,
+      "cleanup": null,
+      "reason": "ValueError: MD не совпадает с проверенным планом сборки"
+    },
+    "mcp-corrupt": {
+      "stage": "plan",
+      "status": "blocked",
+      "platform_checked": false,
+      "loaded": false,
+      "reorganized": false,
+      "source_unchanged": true,
+      "cleanup": null,
+      "reason": "ValueError: MD не совпадает с проверенным планом сборки"
+    },
+    "mcp-decline": {
+      "stage": "reorganization",
+      "status": "blocked",
+      "platform_checked": true,
+      "loaded": true,
+      "reorganized": false,
+      "source_unchanged": true,
+      "cleanup": {
+        "removed": true,
+        "error": null,
+        "errors": 0
+      },
+      "reason": "ValueError: отказ от реорганизации, в Конфигураторе нажата Отмена"
+    }
+  },
+  "ert": {
+    "button-empty": {
+      "run_id": "1c5e70a4-959f-43f6-983b-f5148251b237",
+      "status": "passed",
+      "steps": 12,
+      "cleanup_verified": true,
+      "response": "WM_COMMAND/BN_CLICKED"
+    },
+    "button-filled": {
+      "run_id": "2753ac4f-1030-4160-bd3f-69a95fb48692",
+      "status": "passed",
+      "steps": 12,
+      "cleanup_verified": true,
+      "response": "WM_COMMAND/BN_CLICKED"
+    },
+    "wrong-title": {
+      "run_id": "bd743b9d-05b0-40f0-a7b1-d49e043e59dd",
+      "status": "failed",
+      "steps": 2,
+      "cleanup_verified": true,
+      "key_sent": false
+    },
+    "escape-filled": {
+      "run_id": "c879f57a-c209-49ae-b9cf-0509a3172819",
+      "status": "passed",
+      "steps": 12,
+      "cleanup_verified": true,
+      "response": "WM_KEYDOWN/WM_KEYUP"
+    },
+    "escape-empty": {
+      "run_id": "fcfd3436-c24a-4097-b09a-49fb61fd258d",
+      "status": "passed",
+      "steps": 12,
+      "cleanup_verified": true,
+      "response": "WM_KEYDOWN/WM_KEYUP"
+    }
+  }
+}

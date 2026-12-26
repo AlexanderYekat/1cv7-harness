@@ -152,12 +152,17 @@ class ServerProcessTests(unittest.TestCase):
     def test_tools_list(self):
         tools = {tool["name"]: tool for tool in self.client.request("tools/list")["result"]["tools"]}
         self.assertEqual(list(tools), ["lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
-                                       "md-extract", "md-build", "run", "suite", "visual-compare"])
+                                       "md-extract", "md-plan", "md-build", "tis-check", "tis-upgrade",
+                                       "run", "suite", "visual-compare"])
         for tool in tools.values():
             self.assertFalse(tool["inputSchema"]["additionalProperties"])
             self.assertEqual(tool["outputSchema"], mcp77.OUTPUT_SCHEMA)
         self.assertEqual(tools["build"]["inputSchema"]["required"], ["template", "source", "output"])
         self.assertTrue(tools["lint"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["md-plan"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["tis-check"]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools["tis-upgrade"]["annotations"]["readOnlyHint"])
+        self.assertNotIn("accept_reorganization", tools["tis-upgrade"]["inputSchema"]["required"])
         self.assertTrue(tools["run"]["annotations"]["destructiveHint"])
         self.assertFalse(tools["build"]["annotations"]["destructiveHint"])
 
@@ -273,7 +278,11 @@ class ServerProcessTests(unittest.TestCase):
                                [(mcp, direct)]))
         for folder in (mcp, direct):
             (folder / "ГлобальныйМодуль.1s").write_text("// правка\r\n", encoding="utf-8", newline="")
+        planned = self.client.call("md-plan", {"template": str(md), "modules": str(mcp)})
+        self.assertFalse(planned["structuredContent"]["stdout"]["output"]["published"])
         result = self.client.call("md-build", {"template": str(md), "modules": str(mcp), "output": str(mcp) + ".MD"})
+        self.assertEqual(planned["structuredContent"]["stdout"]["output"]["sha256"],
+                         result["structuredContent"]["stdout"]["output"]["sha256"])
         self.assertEqual([row["file"] for row in result["structuredContent"]["stdout"]["changed"]],
                          ["ГлобальныйМодуль.1s"])
         expected = cli(["md-build", "--template", str(md), "--modules", str(direct), "--output", str(direct) + ".MD"],

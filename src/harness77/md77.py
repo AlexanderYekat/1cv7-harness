@@ -38,7 +38,8 @@ from .ert_module import (CompoundFile, DIALOG_STREAM, ErtError, MODULE_STREAM, c
                          decompress_module, normalize_newlines)
 from .form77 import gallery_picture_ids
 from .lint77 import cfb_paths
-from .metadata77 import Metadata
+from .metadata77 import Metadata, STREAM
+from . import schema77
 from .report77 import publish_with_retry
 
 INDEX = "modules.json"
@@ -313,7 +314,7 @@ def _changed(module, path, raw, recorded):
     return new, encoding
 
 
-def _verify(original, data, expected, dialogs=None):
+def _verify(original, data, expected, dialogs=None, schema=None):
     """The rebuilt 1Cv7.MD: the same directory, the expected modules and dialogs ({entry id: stream
     bytes}), every other stream as it was."""
     dialogs = dialogs or {}
@@ -331,12 +332,17 @@ def _verify(original, data, expected, dialogs=None):
         if old.entry_id in expected:
             if decompress_module(content) != expected[old.entry_id]:
                 raise ErtError(f"Модуль {old.name} после обратного чтения отличается")
+        elif schema and old.name == STREAM:
+            if content != schema[0]:
+                raise ErtError("Поток метаданных не совпал с планом")
         elif old.entry_id in dialogs:
             if content != dialogs[old.entry_id]:
                 raise ErtError(f"Диалог {old.name} после обратного чтения отличается")
         elif content != original.read_stream(old):
             raise ErtError(f"Изменился посторонний поток: {old.name}")
-    Metadata(data)
+    metadata = Metadata(data)
+    if schema:
+        schema77.verify(metadata, schema[1])
 
 
 def exports(text):
@@ -368,20 +374,34 @@ def _form_change(form, relative, raw, metadata, module_text, global_exports, pic
     return result, payload
 
 
-def build(template, modules, output):
+def build(template, modules, output, *, allow_schema=True):
     """A new 1Cv7.MD: the template with the modules and the form dialogs whose files differ from it."""
     template, data = _input(template)
     folder = Path(modules).resolve(strict=True)
     if not folder.is_dir():
         raise ErtError(f"Модули задаются каталогом (раскладка md-extract): {folder}")
-    output = _destination(output)
+    output = _destination(output) if output is not None else None
     compound, metadata, found, forms = _open(data, template)
     by_file = {module.file.casefold(): module for module in found}
     by_form = {form.file.casefold(): form for form in forms}
     recorded, index = _index(folder)
     inputs, changes, seen, described = [(template, data)], {}, {}, []
+    schema = None
+    original_metadata = metadata
+    project = folder / schema77.PROJECT
+    if project.is_file():
+        if not allow_schema:
+            raise ErtError("Изменение схемы требует реорганизации через tis-upgrade. Обычный run сохраняет DD")
+        raw = project.read_bytes()
+        inputs.append((project, raw))
+        if index and index["md_sha256"] != metadata.sha256:
+            raise ErtError("Индекс проекта изменения схемы получен из другого шаблона")
+        schema = schema77.prepare(metadata, schema77.specification(raw, metadata))
+        stream_id = compound.find_stream(STREAM).entry_id
+        metadata = Metadata(compound.rebuild({stream_id: schema[0]}))
+        schema77.verify(metadata, schema[1])
     for relative in _files(folder):
-        if relative == INDEX:
+        if relative == INDEX or (schema and folder / relative == project):
             continue
         form = by_form.get(relative.casefold())
         module = by_file.get(relative.casefold())
@@ -426,14 +446,36 @@ def build(template, modules, output):
                     encoding = changes[module.file][2]
                 changes[module.file] = (module, new, encoding)
                 expected[module.entry_id] = new
+    if schema:
+        from .form77 import Rebuilt, dialog_payload
+        plan = schema[1]
+        name = "Документ/" + plan["browser"]["document"] + "/Форма.json"
+        form = by_form.get(name.casefold())
+        if form is None or form.module_file not in final:
+            raise ErtError(f"Нет формы или модуля {name}")
+        item = next((item for item in form_changes if item[0] is form), None)
+        if item:
+            form_changes.remove(item)
+        current = item[1] if item else Rebuilt(form.text, [], "kept", [], final[form.module_file])
+        updated = schema77.browser_change(current.text, current.module_text, metadata, plan)
+        result = current._replace(text=updated, changes=[*current.changes, {"browser": plan["browser"]}])
+        form_changes.append((form, result, dialog_payload(updated, form.payload)))
     dialogs = {form.entry_id: payload for form, _, payload in form_changes if payload is not None}
     replacements = {key: compress_module(new) for key, new in expected.items()} | dialogs
+    if schema:
+        replacements[stream_id] = schema[0]
     rebuilt = compound.rebuild(replacements) if replacements else data
-    verify = lambda disk: _verify(compound, disk, expected, dialogs)
+    verify = lambda disk: _verify(compound, disk, expected, dialogs, schema)
     verify(rebuilt)
-    result = _publish(output, rebuilt, verify, inputs)
-    return {"schema_version": 1, "tool": "harness77", "operation": "md-build", "status": "passed",
-            "scope": "md_module_build", "template": {"path": str(template), **metadata.public()},
+    if output is None:
+        _unchanged(inputs)
+        result = {"sha256": sha256(rebuilt), "size_bytes": len(rebuilt), "published": False}
+    else:
+        result = _publish(output, rebuilt, verify, inputs)
+    return {"schema_version": 1, "tool": "harness77", "operation": "md-build" if output else "md-plan",
+            "status": "passed", "scope": "md_schema_build" if schema else "md_module_build",
+            **({"plan": schema[1]} if schema else {}),
+            "template": {"path": str(template), **original_metadata.public()},
             "modules": {"path": str(folder), "files": len(seen) - len(described), "forms": len(described),
                         "index": index},
             "output": result, "rebuilt": bool(replacements),
@@ -449,7 +491,7 @@ def build(template, modules, output):
                                "changes": rebuilt_form.changes, "kinds": rebuilt_form.kinds}
                               for form, rebuilt_form, _ in form_changes],
             "unchanged_forms": len(forms) - len(form_changes),
-            "verification": {"disk_readback": True, "changed_modules": True, "changed_dialogs": True,
+            "verification": {"disk_readback": output is not None, "changed_modules": True, "changed_dialogs": True,
                              "other_streams": True, "directory_metadata": True, "metadata_stream": True,
                              "inputs_unchanged": True},
             "platform_checked": False}
@@ -536,24 +578,27 @@ def main(command, argv):
         # Keep CRLF and the final line exactly as they are in the module.
         sys.stdout.buffer.write(text.encode("utf-8"))
         return 0
-    if command == "md-build":
+    if command in ("md-build", "md-plan"):
         parser.add_argument("--template", required=True, type=Path, help="1Cv7.MD-шаблон (база стенда)")
         parser.add_argument("--modules", required=True, type=Path,
                             help="Каталог модулей в раскладке md-extract; отсутствующие файлы — без изменений")
-        parser.add_argument("--output", required=True, type=Path, help="Новый 1Cv7.MD в существующем каталоге")
+        if command == "md-build":
+            parser.add_argument("--output", required=True, type=Path, help="Новый 1Cv7.MD в существующем каталоге")
+        else:
+            parser.set_defaults(output=None)
     else:
         parser.add_argument("input", type=Path, help="1Cv7.MD")
         parser.add_argument("--output", required=True, type=Path, help="Новый каталог в существующем")
     args = parser.parse_args(argv)
     try:
-        report = build(args.template, args.modules, args.output) if command == "md-build" \
+        report = build(args.template, args.modules, args.output) if command in ("md-build", "md-plan") \
             else extract(args.input, args.output)
         sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         sys.stdout.flush()
         return 0
     except (OSError, ValueError, ErtError, struct.error, RuntimeError) as exc:
         report = {"schema_version": 1, "tool": "harness77", "operation": command, "status": "blocked",
-                  "scope": "md_module_build" if command == "md-build" else "md_module_extract",
-                  "output_path": str(args.output), "error": str(exc), "platform_checked": False}
+                  "scope": "md_module_extract" if command == "md-extract" else "md_module_build",
+                  "output_path": str(args.output) if args.output else None, "error": str(exc), "platform_checked": False}
         print(json.dumps(report, ensure_ascii=False), file=sys.stderr)
         return 2

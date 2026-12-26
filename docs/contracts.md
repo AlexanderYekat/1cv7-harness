@@ -854,7 +854,7 @@ SHA-256 и имя конфигурации). Раскладка по метад�
 Описания `TypedText/UserHelp_*` — не код, в раскладку не входят. Два модуля одного
 файла, нечитаемый модуль — отказ.
 
-`md-build` заменяет в шаблоне только модули, текст которых отличается (сравнение после
+Без `schema77.json` и описаний форм `md-build` заменяет в шаблоне только модули, текст которых отличается (сравнение после
 приведения переводов строк к CRLF; кодировка файла — как у `build`, `auto`); файла нет —
 модуль без изменений; без изменений выход — байты шаблона. Отказ (код 2): файл не из
 раскладки шаблона (новые модули не создаются), символ вне Windows-1251 (строка и колонка),
@@ -866,6 +866,24 @@ NUL; с `modules.json` — изменённый файл, которого не�
 `output`, `rebuilt`, `changed` (файл, поток, объект, модуль, кодировка, SHA-256 и число
 строк до и после), `unchanged_modules`, `verification`. 1С это не проверяет — для этого
 `run` с `[configuration]`.
+
+### Изменение схемы и проверка на копии ТиС
+
+`md-plan --template 1Cv7.MD --modules DIR` выполняет проверку сборки в памяти.
+Поле `output.sha256` относится к будущему файлу, `output.published=false`.
+Проект с `schema77.json` привязан к SHA-256 исходного MD. В `plan` входят
+перечисление, его значения, тип и номер реквизита элемента справочника,
+вычисляемая колонка Browser, старая и новая формулы и `requires_reorganization`.
+Обычный `run` такой проект отклоняет. `md-build` публикует транспортный MD.
+Загружать его следует через Конфигуратор на отдельной копии.
+
+`tis-check` проверяет платформу, конфигурацию, DD, структуру таблиц, занятость
+источника и, если передан, путь копии. `tis-upgrade` сверяет MD с планом и
+создаёт копию. Без `--accept-reorganization` отвечает «Отмена» и возвращает код 2.
+С `--exercise` доступен автономный сценарий для проверенного проекта маркировки.
+Этапы отражаются в `stage`, `files_checked`, `loaded`, `reorganized`,
+`enterprise_checked`, `scenarios`, `source_unchanged` и `cleanup`.
+[Пример и ограничения](../examples/tis-marking/README.md).
 
 ### Чтение модуля по имени
 
@@ -1471,8 +1489,14 @@ text = "<ввод>", closes = true }` отвечает на окно, котор
 за которым идёт `dialog`, — `blocked` до запуска, его место — на последнем `dialog`. `dialog` —
 текст сообщения окна, а если его нет, заголовок (подсказка окна ввода); пробелы и переводы строк
 сравниваются как один пробел. `button` — подпись без `&`, без учёта регистра, латинские
-и кириллические буквы одного начертания равны; без `button` в окне должна быть одна кнопка.
+и кириллические буквы одного начертания равны. Без `button` и `key` в окне должна быть одна кнопка.
 `text` вводится в единственное поле окна. Ответ — `WM_COMMAND`/`BN_CLICKED` от кнопки.
+
+В [шаге отмены модального ввода](../examples/dialog-escape/README.md)
+`{ dialog = "Введите марку", key = "Escape" }` указывать `button` нельзя.
+Контроллер проверяет текст, владельца, процесс, поток, активность и фокус
+до и после необязательного `text`. Он адресует сообщения `WM_KEYDOWN` и
+`WM_KEYUP` полю ввода. В ответе проверяется закрытие диалога.
 
 Последнее сообщение действия отправляется из своего потока; модальное окно — новое видимое окно
 верхнего уровня потока 1С с выключенным владельцем или новое `#32770`. После возврата действия
@@ -1758,7 +1782,10 @@ JUnit: `passed` — без дочернего исхода, `failed` — `failur
 | `extract` | `extract` | `input`*, `output`* |
 | `form-extract` | `form-extract` | `input`*, `output`*, `metadata` |
 | `md-extract` | `md-extract` | `input`*, `output`* |
+| `md-plan` | `md-plan` | `template`*, `modules`* |
 | `md-build` | `md-build` | `template`*, `modules`*, `output`* |
+| `tis-check` | `tis-check` | `base`*, `exe`*, `md_sha256`, `dd_sha256`, `copy_path` |
+| `tis-upgrade` | `tis-upgrade` | `base`*, `exe`*, `md_sha256`*, `dd_sha256`*, `copy_path`*, `modules`*, `candidate`*, `user`*, `accept_reorganization`, `exercise` |
 | `build` | `build` | `template`*, `source`*, `output`*, `encoding`, `legacy_normalize`, `form`, `metadata` |
 | `run` | `run` | `project`*, `stand`*, `output_root`, `run_id`, `open_timeout_s`, `calculation_timeout_s`, `cancel_timeout_s`, `shutdown_timeout_s`, `total_timeout_s`, `reindex_timeout_s` |
 | `visual-compare` | `visual compare` | `baseline`*, `actual`*, `output`*, `masks`, `channel_tolerance`, `max_diff_pixels` |

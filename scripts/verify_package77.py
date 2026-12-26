@@ -134,6 +134,9 @@ def verify(args):
                 assert len(content) == row['size_bytes'] and hashlib.sha256(content).hexdigest() == row['sha256']
         cases = evidence / "cases"
         shutil.copytree(source / "tests", cases)
+        # Preserve fixture paths from the sdist without putting its src next to the installed tests.
+        for name in ("examples", "docs"):
+            shutil.copytree(source / name, evidence / name)
         result = run("installed-tests", [python, "-B", "-m", "unittest", "discover", "-s", cases, "-v"], foreign)
         log = result.stderr.decode("utf-8")
         count = re.search(r"Ran (\d+) tests", log)

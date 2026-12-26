@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "harness77": {
+      "command": "python",
+      "args": ["-I", "-B", "-X", "utf8", "-m", "harness77", "mcp"]
+    }
+  }
+}

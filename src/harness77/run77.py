@@ -80,7 +80,7 @@ def _configuration_stage(project, stand, run_dir):
             with TemporaryDirectory(dir=output.parent) as empty:
                 report = build(template, empty, output)
         else:
-            report = build(template, project.configuration, output)
+            report = build(template, project.configuration, output, allow_schema=False)
     except (OSError, ValueError, ErtError) as error:
         return stage.finish(BLOCKED, reason=f"configuration_error: {type(error).__name__}: {error}"), None
     evidence = file_evidence(output, root=run_dir, complete=True, expected_sha256=report["output"]["sha256"])

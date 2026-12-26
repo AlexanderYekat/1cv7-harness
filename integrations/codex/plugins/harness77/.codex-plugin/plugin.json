@@ -1,0 +1,23 @@
+{
+  "name": "harness77",
+  "version": "1.0.0",
+  "description": "Локальная разработка и тестирование 1С 7.7 через harness77 и MCP.",
+  "author": {"name": "harness77"},
+  "repository": "https://github.com/AlexanderYekat/1cv7-harness",
+  "keywords": ["1С", "7.7", "1cv7", "ert", "md", "dbf", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "harness77",
+    "shortDescription": "Формы, модули и тесты 1С 7.7",
+    "longDescription": "Проверка кода, разбор и сборка ERT и MD, сценарии форм и проверка ТиС на выделенной копии.",
+    "developerName": "harness77",
+    "category": "Coding",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "defaultPrompt": [
+      "Проверь модуль обработки 1С 7.7 и покажи ошибки по строкам.",
+      "Покажи план изменений MD и укажи, нужна ли реорганизация.",
+      "Проверь отмену ввода марки через Esc и кнопку Отмена на тестовом стенде."
+    ]
+  }
+}

@@ -685,11 +685,18 @@ class FormWatcher(threading.Thread):  # pragma: no cover - native, verified on t
                     if record["window"] is not None:
                         first = len(chain.trips)
                         button, field, refusal = scenario77.answer_plan(step, chain.window)
-                        record["answer"] = ({"refused": refusal} if refusal else
-                                            form.answer(chain.window, button, field, step.get("text")))
+                        if refusal:
+                            record["answer"] = {"refused": refusal}
+                        elif "key" in step:
+                            record["answer"] = form.escape_dialog(chain.window, step, field)
+                        else:
+                            record["answer"] = form.answer(chain.window, button, field, step.get("text"))
                         if record["answer"].get("requested"):
                             chain.wait()
                             self.settle(form, chain, step)
+                            if "key" in step:
+                                record["answer"].update(dialog_closed=form.window_missing(record["window"]["hwnd"]),
+                                                        focus_after=form.focused())
                             record["calls"] = chain.trips[first:]
                             self.opened(step, record, chain)
                             if step["last"] and chain.window is None:

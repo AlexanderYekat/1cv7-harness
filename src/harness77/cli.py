@@ -15,8 +15,8 @@ def main(argv=None):
     parser.add_argument("command", choices=("lint", "lsp", "references", "dependencies", "impact", "compiler-protocol", "extract", "build", "ert-diff",
                                             "run", "run-diff",
                                             "catalog", "form-extract", "form-menu", "print-form", "triage", "visual", "mcp", "md-extract", "md-read",
-                                            "md-build", "suite", "history", "handoff", "readiness",
-                                            "doctor", "stand-init", "project-init", "fixture-render", "fixture-refresh",
+                                            "md-build", "md-plan", "suite", "history", "handoff", "readiness",
+                                            "doctor", "stand-init", "tis-check", "tis-upgrade", "project-init", "fixture-render", "fixture-refresh",
                                             "fixture-recover", "connect"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -50,6 +50,9 @@ def main(argv=None):
         from .doctor77 import main as operation
     elif args.command == "stand-init":
         from .stand_init77 import main as operation
+    elif args.command in ("tis-check", "tis-upgrade"):
+        from .tis77 import main as tis_main
+        return tis_main(args.command, args.arguments)
     elif args.command == "project-init":
         from .project_init77 import main as operation
     elif args.command == "fixture-render":
@@ -73,7 +76,7 @@ def main(argv=None):
         from .visual77 import main as operation
     elif args.command == "mcp":
         from .mcp77 import main as operation
-    elif args.command in ("md-extract", "md-read", "md-build"):
+    elif args.command in ("md-extract", "md-read", "md-build", "md-plan"):
         from .md77 import main as md_main
         return md_main(args.command, args.arguments)
     else:

@@ -727,16 +727,20 @@ class OwnedForm:  # pragma: no cover - native, verified on the stand
                 "elapsed_s": round(time.monotonic() - started, 3), "identity_rechecked": True,
                 "field": {k: field[k] for k in ("hwnd", "class", "visible", "enabled", "rect", "inside_client")}}
 
-    def focused(self):
-        """The window with the server thread's keyboard focus: hwnd, ID and its parent's ID, or None."""
+    def active_focus(self):
+        """Active and focused HWNDs from one snapshot of the private server thread."""
         self.user.GetGUIThreadInfo.argtypes = [W.DWORD, C.POINTER(GUITHREADINFO)]
 
         def read():
             info = GUITHREADINFO(cbSize=C.sizeof(GUITHREADINFO))
             if not self.user.GetGUIThreadInfo(self.modal.tid, C.byref(info)):
                 raise C.WinError(C.get_last_error())
-            return info.hwndFocus
-        hwnd = on_desktop(self.modal.desktop, read)
+            return info.hwndActive, info.hwndFocus
+        return on_desktop(self.modal.desktop, read)
+
+    def focused(self):
+        """The window with the server thread's keyboard focus: hwnd, ID and its parent's ID, or None."""
+        _, hwnd = self.active_focus()
         if not hwnd:
             return None
         parent = self.user.GetParent(hwnd)
@@ -985,6 +989,48 @@ class OwnedForm:  # pragma: no cover - native, verified on the stand
             if time.monotonic() - started > budget_s:
                 return {"timeout": True, "waited_s": round(time.monotonic() - started, 3)}
         return dict(pending.outcome, waited_s=round(time.monotonic() - started, 3))
+
+    def escape_dialog(self, window, step, field):
+        """Never acquire focus or activate a window to send Escape. Refuse stale modal snapshots."""
+        import scenario77
+        dialog, owner = window["hwnd"], window.get("owner")
+        evidence = {"key": "Escape", "requested": False, "dialog": dialog, "checks": []}
+
+        def check():
+            self.modal.verify()
+            if not owner or not all(self.alive(h) for h in (owner, dialog, field["hwnd"])):
+                return "dialog, owner or field is not on the verified server thread"
+            current = self.window_record(dialog)
+            _, editor, issue = scenario77.answer_plan(step, current)
+            if issue:
+                return issue
+            if (current["owner"] != owner or current["owner_enabled"] is not False
+                    or not current["visible"] or not current["enabled"]
+                    or not editor["visible"] or not editor["enabled"]
+                    or editor["hwnd"] != field["hwnd"] or editor["id"] != field["id"]
+                    or current["text"] != window["text"]):
+                return "input dialog is no longer the same enabled modal window"
+            active, focus = self.active_focus()
+            evidence["checks"].append({"active": active, "focus": focus, "owner": owner})
+            if (active != dialog or not focus or not self.alive(focus)
+                    or not self.within(focus, editor["hwnd"]) or not self.within(focus, dialog)
+                    or focus != evidence["checks"][0]["focus"]):
+                return "input dialog is not active or its editor lost focus"
+            return None
+
+        issue = check()
+        if issue:
+            return dict(evidence, refused=issue)
+        focus = evidence["checks"][0]["focus"]
+        if "text" in step:
+            typed = evidence["input"] = self.replace_text(focus, step["text"])
+            if not typed["typed"] or typed["text_after"] != step["text"]:
+                return dict(evidence, refused="modal input was not confirmed")
+        issue = check()
+        if issue:
+            return dict(evidence, refused=issue)
+        key = self.post_key(focus, "Escape", 0x1B, False, allow_closed=True)
+        return {**evidence, **key, "requested": key["returned"]}
 
     def answer(self, window, button, field=None, text=None, timeout_ms=10000):
         """Answer a modal window: ``text`` into its field, then ``button`` pressed (task 026).

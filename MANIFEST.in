@@ -4,6 +4,7 @@ recursive-include tests *.py *.txt *.json
 recursive-include docs *.md *.json
 recursive-include examples *.1s
 recursive-include examples/print-layout *.json *.toml *.mxl *.py *.md
+include examples/tis-marking/schema77.json
 include scripts/verify_package77.py
 # NativeBuild.get_source_files adds only the curated native catalog.
 prune third_party

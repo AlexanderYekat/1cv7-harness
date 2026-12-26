@@ -49,7 +49,7 @@ KINDS = ("click", "menu", "input", "select", *COMBO_READ_KINDS, "check", "value"
 OPTIONS = {"check_combo": {"items": list}, "inspect_combo": {}, "select": {"text": str}, "tab": {"browser_visible": bool}, "click": {"closes": bool}, "input": {"text": str}, "value": {"text": str, "row": int},
            "menu": {"items": list, "item": str, "opens": str, "closes": bool},
            "check": {"text": str, "checked": bool, "enabled": bool, "visible": bool, "timeout_s": int},
-           "message": {}, "no_message": {}, "dialog": {"button": str, "text": str, "closes": bool},
+           "message": {}, "no_message": {}, "dialog": {"button": str, "key": str, "text": str, "closes": bool},
            "add_row": {}, "row": {}, "cell": {"text": str, "row": int}, "delete_row": {"row": int}, "rows": {}, "total": {"text": str},
            "key": {"closes": bool}, "choose": {"text": str, "cancel": bool, "catalog": str, "catalog_caption": str, "row": int},
            "reopen": {"caption_control": str, "caption_text": str}, "create": {}, "created": {},
@@ -138,6 +138,8 @@ def steps(parameters):
         if not isinstance(item, dict):
             raise ValueError(f"{where}: a table such as {{ click = \"ОК\" }}")
         kinds = [key for key in item if key in KINDS]
+        if set(kinds) == {"dialog", "key"}:
+            kinds = ["dialog"]
         others = [key for key in kinds if key != "row"]
         if len(kinds) == 2 and len(others) == 1 and "row" in OPTIONS[others[0]]:
             kinds = others  # row is an option when another step kind declares it
@@ -180,6 +182,10 @@ def steps(parameters):
                 raise ValueError(f"{where} (choose): an appended row requires selecting a value")
             if not after_insert and "row" not in step:
                 raise ValueError(f"{where} (choose): select immediately after add_row, or declare row for F4 in an existing row")
+        if kind == "dialog" and "key" in step:
+            if "button" in step or step["key"].casefold() != "escape":
+                raise ValueError(f"{where} (dialog): use key = 'Escape' without button")
+            step["key"] = "Escape"
         if kind == "dialog" and "button" in step:
             if not step["button"].strip():
                 raise ValueError(f"{where} (dialog): button is the caption of a button of the window")
@@ -478,6 +484,13 @@ def answer_plan(step, window):
     wanted = normalized(step["target"])
     if wanted not in (dialog_text(window), normalized(window.get("text"))):
         return None, None, f"the window shows {describe_window(window)}"
+    if "key" in step:
+        if wanted != dialog_text(window):
+            return None, None, f"the window shows {describe_window(window)}"
+        fields = _children(window, FIELD_CLASSES)
+        if window.get("class") != "#32770" or len(fields) != 1:
+            return None, None, "Escape needs a modal dialog with one input field"
+        return None, fields[0], None
     choices = buttons(window)
     if "button" in step:
         found = [b for b in choices if _button(b.get("text")) == _button(step["button"])]
@@ -869,6 +882,8 @@ def judge(step, record, pending, form_open):
             return f"{name}: {answer['refused']}"
         if not answer.get("requested"):
             return f"{name}: the window was not answered: {answer.get('error') or 'no answer'}"
+        if "key" in step and (answer.get("key") != step["key"] or not answer.get("dialog_closed")):
+            return f"{name}: Escape did not close the input dialog"
         if not step["last"]:
             return None  # the next dialog step judges the next window
     elif record.get("modal") is not None:

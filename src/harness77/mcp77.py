@@ -32,7 +32,7 @@ RUN_PROGRESS = {
     "starting": "запускает 1С",
 }
 POLL_S = 0.2
-CHILD = (sys.executable, "-m", "harness77")
+CHILD = (sys.executable, *(("-I", "-B") if sys.flags.isolated else ()), "-m", "harness77")
 
 INSTRUCTIONS = """\
 harness77 — проверка разработки для 1С 7.7: статический анализ модулей, разбор протокола \
@@ -158,6 +158,14 @@ def _encoding(*choices):
     return Arg("encoding", "--encoding", "string", "Кодировка входа", choices=choices, default="auto")
 
 
+def _tis_args(upgrade):
+    return [Arg("base", "--base", "string", "Закрытый разрешённый источник ТиС 9.2", required=True),
+            Arg("exe", "--exe", "string", "1cv7l.exe 7.70.027 x86", required=True),
+            Arg("md_sha256", "--md-sha256", "string", "Подтверждённый SHA-256 MD", required=upgrade),
+            Arg("dd_sha256", "--dd-sha256", "string", "Подтверждённый SHA-256 DD", required=upgrade),
+            Arg("copy_path", "--copy-path", "string", "Свободный зарегистрированный путь копии", required=upgrade)]
+
+
 TOOLS = (
     Tool("lint", "Статический анализ 1С 7.7", ("lint", "--format=json"),
          "Статический анализ модулей 1С 7.7 (lint77): текст TXT/1S/BSL, модуль ERT или модули 1Cv7.MD; "
@@ -218,15 +226,33 @@ TOOLS = (
          [Arg("input", None, "string", "1Cv7.MD", required=True),
           Arg("output", "--output", "string", "Новый каталог в существующем", required=True)],
          read_only=False),
+    Tool("md-plan", "План изменений 1Cv7.MD", ("md-plan",),
+         "Проверить изменения модулей, форм и schema77.json в памяти. Показать SHA-256 будущего файла, "
+         "типы, номера и необходимость реорганизации без записи и запуска 1С.",
+         [Arg("template", "--template", "string", "Исходный 1Cv7.MD", required=True),
+          Arg("modules", "--modules", "string", "Рабочий каталог md-extract", required=True)], read_only=True),
     Tool("md-build", "Сборка 1Cv7.MD", ("md-build",),
-         "Собрать новый 1Cv7.MD: шаблон + каталог модулей и описаний форм в раскладке md-extract. Заменяются "
-         "только модули и диалоги, которые отличаются; метаданные и прочие потоки сохраняются байт в байт, "
-         "результат проверяется обратным чтением. Новые модули и формы не создаются; поле с именем реквизита "
-         "объекта получает тип реквизита. Платформой не проверяет — для этого run с [configuration].",
+         "Собрать новый MD из шаблона, модулей и форм. Метаданные меняются только с schema77.json. "
+         "Изменение схемы требует загрузки Конфигуратором на изолированной копии через tis-upgrade. "
+         "Обратное чтение файла не подтверждает работу 1С.",
          [Arg("template", "--template", "string", "1Cv7.MD-шаблон (база стенда)", required=True),
           Arg("modules", "--modules", "string", "Каталог модулей; отсутствующие файлы — без изменений",
               required=True),
           Arg("output", "--output", "string", "Новый 1Cv7.MD в существующем каталоге", required=True)],
+         read_only=False),
+    Tool("tis-check", "Проверка источника ТиС 9.2", ("tis-check",),
+         "Проверить файлы DBF, DD, MD, платформу и регистрацию пути без запуска. "
+         "Без подтверждённых SHA-256 возвращает хеши и отказ. Не подтверждать неизвестные файлы автоматически.",
+         _tis_args(False), read_only=True),
+    Tool("tis-upgrade", "Загрузка MD на одноразовой копии ТиС", ("tis-upgrade",),
+         "Сверить сборку с проектом, запустить Конфигуратор на копии, сравнить данные и удалить копию. "
+         "По умолчанию отклонить реорганизацию. Запускать только на разрешённых тестовых данных.",
+         [*_tis_args(True),
+          Arg("modules", "--modules", "string", "Проект со schema77.json", required=True),
+          Arg("candidate", "--candidate", "string", "Выходной MD команды md-build", required=True),
+          Arg("user", "--user", "string", "Пользователь 1С с пустым паролем", required=True),
+          Arg("accept_reorganization", "--accept-reorganization", "boolean", "Подтвердить проверенный план в копии"),
+          Arg("exercise", "--exercise", "boolean", "Проверить прикладные сценарии с отключённым оборудованием")],
          read_only=False),
     Tool("run", "Полный цикл на 1С 7.7", ("run",),
          "Полный цикл: статика → сборка → проверка настоящей 1С на базе стенда → тесты → отчёт "
