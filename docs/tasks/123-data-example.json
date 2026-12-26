@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "kind": "design_example",
+  "case_id": "warehouse-return-01",
+  "language": "ru",
+  "origin": "synthetic",
+  "recipe_version": 1,
+  "purpose": "Проверка остатков после перемещения, продажи и возврата",
+  "scope": {
+    "catalogs": ["Товары", "Единицы", "Склады"],
+    "documents": ["Поступление", "Перемещение", "Продажа", "Возврат"],
+    "period": {"from_inclusive": "2025-01-01", "to_exclusive": "2025-02-01"},
+    "required_links": ["товар", "единица", "склад", "основание_возврата"],
+    "dimensions": ["товар", "склад"],
+    "resources": ["количество"],
+    "opening": "explicit",
+    "movements": "derive_from_documents",
+    "turnover": ["by_warehouse", "external_only"],
+    "balances": ["opening", "after_each_document", "closing"],
+    "valuation": "excluded",
+    "batch_accounting": "excluded"
+  },
+  "policy": {
+    "unknown_field": "block",
+    "broken_link": "block",
+    "unverified_file": "block",
+    "text": "drop",
+    "attachments": "drop",
+    "user_accounts": "recreate_for_test",
+    "identities": "synthetic",
+    "dates": "synthetic",
+    "quantities": "synthetic",
+    "external_io": "disabled",
+    "allowed_agent_sections_after_verification": ["case_id", "purpose", "scope", "fixture"],
+    "release_granted": false
+  },
+  "fixture": {
+    "items": [{"id": "T1", "label": "Товар 01", "base_unit": "u1"}],
+    "units": [
+      {"id": "u1", "label": "шт", "factor": 1},
+      {"id": "u2", "label": "уп", "factor": 2}
+    ],
+    "warehouses": [{"id": "A", "label": "Склад А"}, {"id": "B", "label": "Склад Б"}],
+    "opening": [
+      {"item": "T1", "warehouse": "A", "quantity": 10},
+      {"item": "T1", "warehouse": "B", "quantity": 2}
+    ],
+    "documents": [
+      {"id": "D1", "date": "2025-01-05", "kind": "Поступление", "item": "T1", "quantity": 3, "unit": "u2", "to": "A"},
+      {"id": "D2", "date": "2025-01-09", "kind": "Перемещение", "item": "T1", "quantity": 4, "unit": "u1", "from": "A", "to": "B"},
+      {"id": "D3", "date": "2025-01-12", "kind": "Продажа", "item": "T1", "quantity": 2, "unit": "u1", "from": "B"},
+      {"id": "D4", "date": "2025-01-15", "kind": "Возврат", "item": "T1", "quantity": 1, "unit": "u1", "to": "B", "basis": "D3"}
+    ]
+  },
+  "reference_for_evaluator": {
+    "after_document": {
+      "D1": {"A": 16, "B": 2},
+      "D2": {"A": 12, "B": 6},
+      "D3": {"A": 12, "B": 4},
+      "D4": {"A": 12, "B": 5}
+    },
+    "by_warehouse": {
+      "A": {"opening": 10, "in": 6, "out": 4, "closing": 12},
+      "B": {"opening": 2, "in": 5, "out": 2, "closing": 5}
+    },
+    "all_warehouse_movements": {"opening": 12, "in": 11, "out": 6, "closing": 17},
+    "external_only": {"opening": 12, "in": 7, "out": 2, "closing": 17},
+    "negative_controls": {
+      "return_to_A": {"A": 13, "B": 4, "total": 17},
+      "missing_unit_factor": {"A": 9, "B": 5, "total": 14},
+      "missing_transfer": {"A": 16, "B": 1, "total": 17}
+    }
+  }
+}
