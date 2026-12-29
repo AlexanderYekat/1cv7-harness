@@ -242,7 +242,8 @@ class FormContextTests(unittest.TestCase):
         self.assertEqual((code, report['status'], report['errors'], report['form_context_modules']),
                          (2, 'blocked', 0, 1))
         skipped, = report['skipped_checks']
-        self.assertEqual((skipped['rule'], Path(skipped['path']), skipped['module']), ('L7711', source, ''))
+        self.assertEqual((skipped['rule'], Path(skipped['path']), skipped['module']),
+                         ('L7711', source.resolve(), ''))
         text = subprocess.run([sys.executable, '-m', 'harness77', 'lint', str(source)],
                               capture_output=True, encoding='utf-8')
         self.assertEqual(text.returncode, 2)
@@ -293,7 +294,7 @@ class RunStaticContextTests(unittest.TestCase):
             self.assertEqual(stages['tests']['status'], 'passed')
             self.assertEqual((report['exit_code'], stages['static']['status']), (2, 'blocked'))
             skipped, = stages['static']['skipped_checks']
-            self.assertEqual((skipped['rule'], Path(skipped['path'])), ('L7711', root / 'module.1s'))
+            self.assertEqual((skipped['rule'], Path(skipped['path'])), ('L7711', (root / 'module.1s').resolve()))
             self.assertIn('L7711', report['reason'])
 
     def test_template_dialog_reaches_the_static_stage(self):

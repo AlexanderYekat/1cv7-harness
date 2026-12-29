@@ -221,7 +221,8 @@ class IOTests(unittest.TestCase):
                 report = json.loads(proc.stdout)
                 self.assertEqual((report['modules'], report['status']), (1, status))
                 skipped, = report['skipped_checks']
-                self.assertEqual((skipped['rule'], Path(skipped['path']), skipped['module']), ('L7711', path, ''))
+                self.assertEqual((skipped['rule'], Path(skipped['path']), skipped['module']),
+                                 ('L7711', path.resolve(), ''))
 
     def test_utf16_cli_json_not_polluted_by_encoding_note(self):
         with tempfile.TemporaryDirectory() as temp:
