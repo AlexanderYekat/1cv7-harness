@@ -206,7 +206,10 @@ def _data(base, tables, group=None):
 def _project(base, modules, candidate):
     draft = md77.build(base / "1Cv7.MD", modules, None)
     plan = draft.get("plan")
-    require(plan and plan["requires_reorganization"], "требуется проект с schema77.json")
+    # The qualified upgrade checks the full marking change, not arbitrary file-only operations.
+    require(plan and plan["requires_reorganization"] and {"enumeration", "attribute", "browser"} <= plan.keys()
+            and plan["attribute"]["type_source"] == "enumeration",
+            "tis-upgrade требует полный проект schema77.json с новым перечислением, реквизитом этого типа и колонкой")
     require(plan["attribute"]["catalog"] == "Номенклатура" and plan["browser"]["document"] == "ЧекККМ"
             and plan["browser"]["preserve"] == "МаркаBase64", "проект не относится к ТиС")
     require(sha256_file(candidate) == draft["output"]["sha256"], "MD не совпадает с проверенным планом сборки")

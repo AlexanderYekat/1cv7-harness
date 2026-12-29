@@ -132,7 +132,8 @@ def verify(args):
             for row in generated['files'].values():
                 content = Path(row['path']).read_bytes()
                 assert len(content) == row['size_bytes'] and hashlib.sha256(content).hexdigest() == row['sha256']
-        cases = evidence / "cases"
+        # examples/tis-marking/prepare.py imports its synthetic fixture from the top-level tests directory.
+        cases = evidence / "tests"
         shutil.copytree(source / "tests", cases)
         # Preserve fixture paths from the sdist without putting its src next to the installed tests.
         for name in ("examples", "docs"):

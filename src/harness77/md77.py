@@ -24,6 +24,7 @@ description carries the hash of the dialog it was made from, so a stale one is r
 
 import argparse
 from dataclasses import dataclass
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -262,20 +263,68 @@ def extract(md, output):
             "inputs_unchanged": True, "platform_checked": False}
 
 
-def _index(folder):
-    """{casefolded file: module sha256} of an extraction's index, or None without one."""
+def _indexed_streams(index, section):
+    """Check the original hashes and stream locations recorded for a schema project."""
+    rows = index[section]
+    if not isinstance(rows, list):
+        raise ValueError(f"{section}: ожидался массив")
+    kind, hash_key = ("формы", "dialog_sha256") if section == "forms" else ("модуля", "sha256")
+    recorded, paths = {}, set()
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"{section}[{i}]: ожидался объект")
+        for key in ("file", hash_key, "path"):
+            if key == "path" and section == "modules" and key not in row:
+                continue  # An older extraction may have only the module's file and hash.
+            if not isinstance(row.get(key), str) or not row[key].strip():
+                raise ValueError(f"{section}[{i}].{key}: ожидалась непустая строка")
+        file = row["file"].casefold()
+        if file in recorded:
+            raise ValueError(f"повторяется файл {kind} {row['file']}")
+        stream = row.get("path")
+        if stream is not None:
+            if stream.casefold() in paths:
+                raise ValueError(f"повторяется путь потока {kind} {stream}")
+            paths.add(stream.casefold())
+        recorded[file] = (row[hash_key], stream)
+    return recorded
+
+
+def _index(folder, inputs, *, schema_project):
+    """Module records, optional v2 dialog records, and the public extraction identity."""
     path = folder / INDEX
     if not path.is_file():
-        return None, None
+        return None, None, None
     raw = path.read_bytes()
+    inputs.append((path, raw))
     try:
-        index = json.loads(raw.decode("utf-8"))
+        index = json.loads(raw.decode("utf-8"), object_pairs_hook=schema77.unique_keys if schema_project else None)
+        if schema_project and type(index.get("schema_version")) is not int:
+            raise ValueError("версия индекса schema_version должна быть целым числом")
         if index.get("format") != FORMAT or index.get("schema_version") not in INDEX_VERSIONS:
             raise ValueError("не индекс md-extract")
-        recorded = {row["file"].casefold(): row["sha256"] for row in index["modules"]}
-    except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        dialogs = None
+        if schema_project:
+            recorded = _indexed_streams(index, "modules")
+            if index["schema_version"] == 2 and "forms" in index:
+                dialogs = _indexed_streams(index, "forms")
+        else:
+            recorded = {row["file"].casefold(): (row["sha256"], None) for row in index["modules"]}
+        md_sha256 = (index.get("md") or {}).get("sha256")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise ErtError(f"{INDEX}: {error}") from None
-    return recorded, {"sha256": sha256(raw), "md_sha256": (index.get("md") or {}).get("sha256")}
+    return recorded, dialogs, {"sha256": sha256(raw), "md_sha256": md_sha256}
+
+
+def _check_dialog_index(form, recorded):
+    file = form.file.casefold()
+    if file not in recorded:
+        raise ErtError(f"{INDEX}: формы {form.file} нет в индексе извлечения")
+    before, stream = recorded[file]
+    if stream.casefold() != form.path.casefold():
+        raise ErtError(f"{INDEX}: для {form.file} указан путь диалога {stream!r}, в шаблоне — {form.path!r}")
+    if before != form.public()["dialog_sha256"]:
+        raise ErtError(f"{INDEX}: dialog_sha256 формы {form.file} не совпадает с диалогом шаблона")
 
 
 def _files(folder):
@@ -305,9 +354,11 @@ def _changed(module, path, raw, recorded):
         raise ErtError(f"{path}, строка {line}:{column}: символ {text[error.start]!r} "
                        f"(U+{ord(text[error.start]):04X}) нельзя записать в модуль 1С 7.7 (нужна Windows-1251)") from None
     if recorded is not None:
-        before = recorded.get(module.file.casefold())
+        before, stream = recorded.get(module.file.casefold(), (None, None))
         if before is None:
             raise ErtError(f"{path}: модуля нет в {INDEX} — файл не из этого извлечения")
+        if stream is not None and stream.casefold() != module.path.casefold():
+            raise ErtError(f"{INDEX}: для {path} указан путь потока {stream!r}, в шаблоне — {module.path!r}")
         if before != sha256(module.raw):
             raise ErtError(f"{path}: модуль {module.path} изменился в шаблоне после извлечения; "
                            "извлеките модули заново и перенесите правку")
@@ -332,7 +383,7 @@ def _verify(original, data, expected, dialogs=None, schema=None):
         if old.entry_id in expected:
             if decompress_module(content) != expected[old.entry_id]:
                 raise ErtError(f"Модуль {old.name} после обратного чтения отличается")
-        elif schema and old.name == STREAM:
+        elif schema and schema[0] is not None and old.name == STREAM:
             if content != schema[0]:
                 raise ErtError("Поток метаданных не совпал с планом")
         elif old.entry_id in dialogs:
@@ -345,23 +396,28 @@ def _verify(original, data, expected, dialogs=None, schema=None):
         schema77.verify(metadata, schema[1])
 
 
+def _global_module(text):
+    from .lint77 import Source, parse
+    return parse(Source("ГлобальныйМодуль", "ГлобальныйМодуль", text, is_global=True))
+
+
 def exports(text):
     """Casefolded names of the exported procedures and functions of a global module's text."""
-    from .lint77 import Source, parse
-    parsed = parse(Source("ГлобальныйМодуль", "ГлобальныйМодуль", text, is_global=True))
-    return frozenset(key for key, symbol in parsed.symbols.items() if symbol.exported and not symbol.forward)
+    return frozenset(schema77.exported_symbols(_global_module(text)))
 
 
-def _form_change(form, relative, raw, metadata, module_text, global_exports, picture_ids):
+def _form_change(form, relative, raw, metadata, module_text, global_exports, picture_ids, original_metadata):
     """The rebuilt form and its optional changed Dialog Stream."""
     from .form77 import FormContext, describe, dialog_payload, loads, rebuild
     try:
         description = loads(raw)
         if description == describe(form.text, metadata, description["schema_version"]):
             return None
-        # The configuration names and numbers the kinds of its own forms: it is both the target and the copy.
+        # Resolve kinds in the resulting MD, but protect only bindings that existed before the edit.
+        # check_form_links binds the new catalog attribute to controls in the resulting card.
         result = rebuild(form.text, description, module_text, metadata, metadata,
-                         FormContext.of(form.owner, metadata, global_exports(), form.module), picture_ids=picture_ids)
+                         FormContext.of(form.owner, original_metadata, global_exports(), form.module),
+                         picture_ids=picture_ids)
         if result.text == form.text and result.module_text == module_text:
             return None
         if result.text == form.text:
@@ -384,22 +440,27 @@ def build(template, modules, output, *, allow_schema=True):
     compound, metadata, found, forms = _open(data, template)
     by_file = {module.file.casefold(): module for module in found}
     by_form = {form.file.casefold(): form for form in forms}
-    recorded, index = _index(folder)
     inputs, changes, seen, described = [(template, data)], {}, {}, []
     schema = None
+    metadata_changes = {}
     original_metadata = metadata
     project = folder / schema77.PROJECT
-    if project.is_file():
+    schema_project = project.is_file()
+    recorded, indexed_forms, index = _index(folder, inputs, schema_project=schema_project)
+    if schema_project:
         if not allow_schema:
-            raise ErtError("Изменение схемы требует реорганизации через tis-upgrade. Обычный run сохраняет DD")
+            raise ErtError("Обычный run не принимает schema77.json, в том числе для проектов без реорганизации")
         raw = project.read_bytes()
         inputs.append((project, raw))
         if index and index["md_sha256"] != metadata.sha256:
             raise ErtError("Индекс проекта изменения схемы получен из другого шаблона")
         schema = schema77.prepare(metadata, schema77.specification(raw, metadata))
-        stream_id = compound.find_stream(STREAM).entry_id
-        metadata = Metadata(compound.rebuild({stream_id: schema[0]}))
-        schema77.verify(metadata, schema[1])
+        if "enumeration" in schema[1]:
+            schema77.check_enum_links(forms, schema[1]["enumeration"])
+        if schema[0] is not None:
+            metadata_changes[compound.find_stream(STREAM).entry_id] = schema[0]
+            metadata = Metadata(compound.rebuild(metadata_changes))
+            schema77.verify(metadata, schema[1])
     for relative in _files(folder):
         if relative == INDEX or (schema and folder / relative == project):
             continue
@@ -421,49 +482,80 @@ def build(template, modules, output, *, allow_schema=True):
         changed = _changed(module, relative, raw, recorded)
         if changed is not None:
             changes[module.file] = (module, *changed)
-    expected = {module.entry_id: new for module, new, _ in changes.values()}
     # A formula and an identifier are checked against the modules as they will be in the build.
-    final = {module.file: expected.get(module.entry_id, module.raw).decode("cp1251") for module in found}
-    memo = {}
+    final = {module.file: module.raw.decode("cp1251") for module in found}
+    final.update({file: new.decode("cp1251") for file, (_, new, _) in changes.items()})
+    global_file = "ГлобальныйМодуль" + SUFFIX
 
+    @cache
+    def global_module():
+        # Browser also needs the declarations and diagnostics behind the export names.
+        return _global_module(final.get(global_file, ""))
+
+    @cache
     def global_exports():
-        if "exports" not in memo:
-            memo["exports"] = exports(final.get("ГлобальныйМодуль" + SUFFIX, ""))
-        return memo["exports"]
+        return frozenset(schema77.exported_symbols(global_module()))
 
     form_changes = []
     picture_ids = gallery_picture_ids(compound) if described else ()
     for form, relative, raw in described:
         source = final.get(form.module_file)
-        changed = _form_change(form, relative, raw, metadata, source, global_exports, picture_ids)
+        changed = _form_change(form, relative, raw, metadata, source, global_exports, picture_ids, original_metadata)
         if changed is not None:
             result, payload = changed
-            form_changes.append((form, result, payload))
             if result.module_text != source:
                 module = by_file[form.module_file.casefold()]
-                new, encoding = _changed(module, module.file, result.module_text.encode("utf-8"), recorded)
-                if module.file in changes:
-                    encoding = changes[module.file][2]
-                changes[module.file] = (module, new, encoding)
-                expected[module.entry_id] = new
-    if schema:
-        from .form77 import Rebuilt, dialog_payload
+                generated = _changed(module, module.file, result.module_text.encode("utf-8"), recorded)
+                if generated is None:
+                    # A form edit can regenerate exactly the template's module (e.g. form.tabs).
+                    changes.pop(module.file, None)
+                    final[module.file] = module.raw.decode("cp1251")
+                    if payload is None:
+                        continue
+                else:
+                    new, encoding = generated
+                    if module.file in changes:
+                        encoding = changes[module.file][2]
+                    changes[module.file] = (module, new, encoding)
+                    final[module.file] = new.decode("cp1251")
+            form_changes.append((form, result, payload))
+    if schema and "attribute" in schema[1]:
+        attr = schema[1]["attribute"]
+        schema77.check_form_links(compound, forms, attr, {form.entry_id: result for form, result, _ in form_changes})
+        card = by_file.get(f"Справочник/{attr['catalog']}/ФормаЭлемента{SUFFIX}".casefold())
+        if card is not None:
+            schema77.check_attribute_module(final[card.file], attr)
+    if schema and "browser" in schema[1]:
+        from .form77 import Rebuilt, dialog_payload, kinds, module_names
         plan = schema[1]
         name = "Документ/" + plan["browser"]["document"] + "/Форма.json"
-        form = by_form.get(name.casefold())
-        if form is None or form.module_file not in final:
-            raise ErtError(f"Нет формы или модуля {name}")
+        targets = [form for form in forms if form.file.casefold() == name.casefold()]
+        if len(targets) != 1 or not any(module.path == targets[0].module_path for module in found):
+            raise ErtError(f"Нет формы или модуля {name} либо форма неоднозначна")
+        form = targets[0]
         item = next((item for item in form_changes if item[0] is form), None)
         if item:
             form_changes.remove(item)
         current = item[1] if item else Rebuilt(form.text, [], "kept", [], final[form.module_file])
-        updated = schema77.browser_change(current.text, current.module_text, metadata, plan)
-        result = current._replace(text=updated, changes=[*current.changes, {"browser": plan["browser"]}])
+        tables = schema77.table_names(compound, form)
+        # Only edited modules can remove a previously available routine from a retained formula.
+        previous = set()
+        if form.module_file in changes:
+            original_module = by_file[form.module_file.casefold()]
+            previous, _ = module_names(original_module.raw.decode("cp1251"))
+        if global_file in changes:
+            previous.update(exports(by_file[global_file.casefold()].raw.decode("cp1251")))
+        updated = schema77.browser_change(current.text, final[form.module_file], metadata, plan, tables,
+                                          global_module=global_module(), previous=previous, form_changes=current.changes)
+        result = current._replace(text=updated, changes=[*current.changes, {"browser": plan["browser"]}],
+                                  kinds=kinds(updated, metadata, metadata))
         form_changes.append((form, result, dialog_payload(updated, form.payload)))
+    if indexed_forms is not None:
+        for form, _, _ in form_changes:
+            _check_dialog_index(form, indexed_forms)
+    expected = {module.entry_id: new for module, new, _ in changes.values()}
     dialogs = {form.entry_id: payload for form, _, payload in form_changes if payload is not None}
-    replacements = {key: compress_module(new) for key, new in expected.items()} | dialogs
-    if schema:
-        replacements[stream_id] = schema[0]
+    replacements = {key: compress_module(new) for key, new in expected.items()} | dialogs | metadata_changes
     rebuilt = compound.rebuild(replacements) if replacements else data
     verify = lambda disk: _verify(compound, disk, expected, dialogs, schema)
     verify(rebuilt)

@@ -89,8 +89,25 @@ class CopyTests(unittest.TestCase):
         self.assertIn("МаркаBase64", self.upgrade(dd_sha256=sha256_file(dd))["reason"])
         self.driver.configure.assert_not_called()
 
+    def test_partial_file_plans_are_rejected_before_copy(self):
+        full = {"requires_reorganization": True, "enumeration": {"id": 500},
+                "attribute": {"catalog": "Номенклатура", "type_source": "enumeration"},
+                "browser": {"document": "ЧекККМ", "preserve": "МаркаBase64"}}
+        for omit in ("enumeration", "attribute", "browser", None):
+            plan = {key: value for key, value in full.items() if key != omit}
+            if not omit:
+                plan["attribute"] = dict(full["attribute"], type_source="template")
+            draft = {"plan": plan, "output": {"sha256": sha256_file(self.candidate)}}
+            with self.subTest(omit=omit), patch.object(tis.md77, "build", return_value=draft):
+                report = self.upgrade()
+                self.assertEqual((report["status"], report["stage"]), ("blocked", "plan"))
+                self.assertIn("полный проект", report["reason"])
+                self.assertFalse(self.dest.exists())
+                self.driver.configure.assert_not_called()
+
     def test_rejected_md_never_loaded(self):
-        draft = {"plan": {"requires_reorganization": True, "attribute": {"catalog": "Номенклатура"},
+        draft = {"plan": {"requires_reorganization": True, "enumeration": {"id": 500},
+                          "attribute": {"catalog": "Номенклатура", "type_source": "enumeration"},
                           "browser": {"document": "ЧекККМ", "preserve": "МаркаBase64"}},
                  "output": {"sha256": "f" * 64}}
         with patch.object(tis.md77, "build", return_value=draft):
