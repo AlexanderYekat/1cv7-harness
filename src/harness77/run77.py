@@ -12,6 +12,7 @@ test, 2 an input/infrastructure error or an incomplete required result.
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import uuid
 from . import __version__
 from .deadlines77 import Clock, RunClock
 from . import history_inputs77
+from .config77 import path_tag
 from .progress77 import publish_mcp_progress
 from .report77 import (BLOCKED, FAILED, PASSED, SKIPPED, Stage, atomic_json,
                        exit_code, file_evidence, sha256_bytes, sha256_file)
@@ -61,6 +63,27 @@ class Observations:
         self._stream.close()
 
 
+def _visual_digest(checks, captures):
+    """Bind the inputs actually compared, even after the approval JSON changes."""
+    by_window = {}
+    for capture in captures:
+        by_window.setdefault((capture.get("state"), capture.get("window")), capture)
+    records = []
+    for check in checks:
+        if check["status"] == BLOCKED:
+            continue
+        capture = by_window[check["state"], check["window"]]
+        records.append([check["name"], check["baseline"], check["capture"], check["masks"],
+                        capture["environment"], capture.get("caret")])
+    return history_inputs77.digest(records)
+
+
+def _configuration_digest(details):
+    """Bind the complete edit list to the verified MD pair, including dialog-only edits."""
+    return history_inputs77.digest({key: details[key] for key in
+                                    ("template_sha256", "md_sha256", "changed", "changed_forms")})
+
+
 def _configuration_stage(project, stand, run_dir):
     """Task 021: the stand base's 1Cv7.MD with the project's changed modules, for a copy of the base."""
     from .ert_module import ErtError
@@ -89,14 +112,18 @@ def _configuration_stage(project, stand, run_dir):
                  rebuilt=report["rebuilt"], changed=report["changed"],
                  unchanged_modules=report["unchanged_modules"], changed_forms=report["changed_forms"],
                  unchanged_forms=report["unchanged_forms"], index=report["modules"]["index"])
-    # The module of a changed form runs in its new dialog (task 022): it is checked and its compile
-    # errors are this run's, as a changed module's.
-    rows = report["changed"] + [{"file": row["module_file"], "path": row["module_path"], "object": row["object"],
-                                 "module": row["module"], "form": row["file"]}
-                                for row in report["changed_forms"]
-                                if row["module_path"] not in {changed["path"] for changed in report["changed"]}]
+    evidence["changes_sha256"] = _configuration_digest(stage.details)
+    rows = _configuration_rows(report["changed"], report["changed_forms"])
     return stage, {"path": output, "sha256": report["output"]["sha256"], "template": template,
                    "changed": [row["path"] for row in rows], "rows": rows}
+
+
+def _configuration_rows(changed, changed_forms):
+    """Include the modules of changed dialogs in both static and compilation checks."""
+    paths = {row["path"] for row in changed}
+    return changed + [{"file": row["module_file"], "path": row["module_path"], "object": row["object"],
+                       "module": row["module"], "form": row["file"]}
+                      for row in changed_forms if row["module_path"] not in paths]
 
 
 def _static_stage(project, stand=None, configuration=None):
@@ -182,6 +209,11 @@ def _static_stage(project, stand=None, configuration=None):
     errors = sum(row["severity"] == "error" for row in diagnostics)
     skipped = report["skipped_checks"]
     status = lint_status(errors, skipped)
+    # collect_paths resolves the source (including '..' and Windows spelling).
+    # Preserve this link even if the profile later declares another source.
+    checked_source = path_tag(sources[0].path)
+    if checked_source != path_tag(project.source):
+        stage.details["source_paths_sha256"] = history_inputs77.digest([path_tag(project.source), checked_source])
     return stage.finish(status, diagnostics=diagnostics, skipped_checks=skipped,
                         checked_modules=[{**row, "path": path_tag(row["path"])} for row in report["checked_modules"]],
                         reason="Пропущена проверка неопределённых переменных (L7711)." if status == BLOCKED else None,
@@ -308,6 +340,9 @@ def _judge_tests(project, platform_result, platform_passed, run_dir=None, run_id
         row = {**test, "status": op.get("status"), "value": op.get("value"),
                "value_met": value_ok, "diagnostics": list(op.get("diagnostics", [])),
                "expectation_met": expectation_met}
+        if op["name"] != test["command"]:
+            # Keep the name fallback distinguishable after a scenario edit.
+            row["operation_name"] = op["name"]
         if structured is not None:
             row.update(structured=structured, operation_status=op.get('status'))
             row['diagnostics'] += structured['diagnostics']
@@ -378,7 +413,7 @@ def _stand_kinds(stand, built):
             "an enumeration a string)"), check
 
 
-def _wait_for_copy_lock(target, run_id, deadlines, cancel, clock, *, evidence=None):
+def _wait_for_copy_lock(target, run_id, deadlines, cancel, clock, *, evidence=None, progress=None):
     """Wait only for a busy lock. Keep one budget and recheck it after acquiring."""
     from . import basecopy77
 
@@ -407,6 +442,8 @@ def _wait_for_copy_lock(target, run_id, deadlines, cancel, clock, *, evidence=No
         except basecopy77.CopyPathBusy:
             if contention_started is None:
                 contention_started = clock.now()
+                if progress:
+                    progress("copy-waiting")
                 publish_mcp_progress("copy-waiting")
             cancel.wait(max(0.0, min(0.1, expires - clock.now())))
 
@@ -434,7 +471,8 @@ def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, obs
         if wait_for_copy:
             # The lock is an OS resource. Its wait uses wall time even with a simulated backend clock.
             contention = {}
-            lock, waited, stop = _wait_for_copy_lock(target, run_id, deadlines, cancel, Clock(), evidence=contention)
+            lock, waited, stop = _wait_for_copy_lock(target, run_id, deadlines, cancel, Clock(), evidence=contention,
+                                                     progress=getattr(observe, "progress", None))
             if waited or stop:
                 copy_details["wait"] = {"acquired": lock is not None, "elapsed_s": round(waited, 3),
                                         "target": history_inputs77.copy_path_tag(target), **contention}
@@ -448,6 +486,8 @@ def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, obs
                 deadlines = dataclasses.replace(deadlines, open_s=deadlines.open_s - waited,
                                                 total_s=deadlines.total_s - waited)
                 publish_mcp_progress("copy-acquired")
+                if getattr(observe, "progress", None):
+                    observe.progress("copy-acquired")
         else:
             lock = basecopy77.acquire(target, run_id)
     except basecopy77.CopyPathBusy as error:
@@ -479,7 +519,12 @@ def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, obs
         # The copy's event log keeps what 1C reported about the configuration, compile errors of
         # its modules included; it goes with the copy, so this session's part is kept here.
         try:
-            copy["session_log"] = basecopy77.session_log(target, offset, run_dir / "base-session-log.txt")
+            log_path = run_dir / "base-session-log.txt"
+            log = copy["session_log"] = basecopy77.session_log(target, offset, log_path)
+            if "evidence" in log:
+                # Keep the original name for history readers and bind the
+                # entire session, including events beyond the inline prefix.
+                log["file"] = file_evidence(log_path, root=run_dir, complete=True)
             copy["kept"] = bool(project and project.keep_copy)
             copy["removal"] = None if copy["kept"] else basecopy77.remove(target, run_id=run_id)
         finally:
@@ -538,7 +583,18 @@ def _platform_run(stage, stand, built, run_id, run_dir, deadlines, clock, cancel
     # The backend owns the clock (manual for simulation, monotonic natively); the
     # run clock must share it so the §8.5 deadlines see the same time.
     run_clock = RunClock(deadlines, run_id, clock=backend.clock)
-    result = backend.run(run_clock, cancel, observe)
+    if backend.name == "simulation":
+        # The manual clock starts at zero and only advances between samples.
+        # Millisecond rounding can hide which side of a deadline it reached.
+        ends = stage.details["simulation_phase_ends_s"] = {}
+
+        def observer(event):
+            if event["phase"] in ("open", "calculation"):
+                ends[event["phase"]] = backend.clock.now()
+            observe(event)
+    else:
+        observer = observe
+    result = backend.run(run_clock, cancel, observer)
     result["total_elapsed_s"] = round(run_clock.observe()["elapsed_s"], 3)
     # Enforce that this run's ERT, and no stale or foreign result, was checked.
     linkage = []
@@ -563,6 +619,7 @@ def _platform_run(stage, stand, built, run_id, run_dir, deadlines, clock, cancel
     if triage is not None and "diagnostics" in triage:
         diagnostics = triage.pop("diagnostics")
     stage.finish(status, reason=reason, diagnostics=diagnostics, triage=triage,
+                 run_id=result.get("run_id"), ert_sha256=result.get("ert_sha256"),
                  platform_checked=result.get("platform_checked", False), backend=backend.name,
                  load=result.get("load"), linkage_ok=not linkage,
                  result_files=result.get("result_files", []),
@@ -588,16 +645,92 @@ def _overall(stages):
     return PASSED
 
 
+def _input_version(project, stand):
+    # stand_digest includes the database, tools and host. Record the subset
+    # that can be compared later without inspecting any of them.
+    files = {"profile": project.path, "stand_profile": stand.path, "source": project.source, "template": project.template,
+             "scenario": stand.scenario if stand.backend == "simulation" else None,
+             "protocol": stand.import_protocol if stand.backend == "import" else None}
+    result = {"stand_profile": path_tag(stand.path)}
+    # StandProfile.public() omits the adapter. Keep its contract identifiable
+    # even if the bound profile later switches to another launcher.
+    if "runtime" in stand.extra:
+        result["runtime"] = stand.extra["runtime"]
+    if project.uses_base_copy and stand.copy_path is not None:
+        # Bind the declared and lexical path tags while the original profile
+        # is available. No directory lookup or disclosure of the paths.
+        paths = (stand.base, stand.copy_path)
+        if any(".." in path.parts for path in paths):
+            result["copy_paths_sha256"] = history_inputs77.digest([
+                [path_tag(path), path_tag(os.path.normpath(path))] for path in paths])
+        # The wait target uses normcase, unlike the installed copy's path tag.
+        result["copy_wait_sha256"] = history_inputs77.copy_path_tag(os.path.normpath(stand.copy_path))["sha256"]
+    for role, path in files.items():
+        if path is not None:
+            try:
+                result[role + "_sha256"] = history_inputs77._file(path)
+            except (OSError, ValueError, RuntimeError):
+                result[role + "_sha256"] = None
+    return result
+
+
+@contextmanager
+def _progress(run_dir, run_id, project, stand, comparison, version):
+    """Publish the owner only after taking the lock. Closing also covers exceptions."""
+    owner = None
+    record = {"schema_version": 1, "tool": "harness77", "operation": "run-progress",
+              "run_id": run_id, "version": __version__, "directory": path_tag(run_dir),
+              "profile": path_tag(project.path), "backend": stand.backend, "input_version": version,
+              "comparison": {k: comparison[k] for k in ("schema_version", "project_sha256", "stand_sha256")},
+              "owner": None}
+
+    def publish(stage):
+        try:
+            atomic_json(run_dir / "run-progress.json", dict(record, stage=stage))
+        except (OSError, ValueError):
+            pass  # Optional progress must not change the outcome.
+
+    try:
+        try:
+            owner = (run_dir / "run.owner").open("xb", buffering=0)
+            token = uuid.uuid4().hex
+            owner.write(token.encode("ascii") + b"\n")
+            owner.seek(len(token))
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            info = os.fstat(owner.fileno())
+            record["owner"] = {"token": token, "device": info.st_dev, "inode": info.st_ino}
+        except OSError:
+            pass
+        publish("inputs")
+        yield publish
+    finally:
+        if owner is not None:
+            owner.close()
+
+
 def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, cancel=None, wait_for_copy=False):
     from .config77 import refresh_project_files
     project = refresh_project_files(project)
     comparison = history_inputs77.record(project, stand, wait_for_copy)
+    version = _input_version(project, stand)
     started = time.monotonic()
     run_id = run_id or str(uuid.uuid4())
     clock = clock or Clock()
     cancel = cancel or threading.Event()
     run_dir = Path(output_root).resolve() / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
+    with _progress(run_dir, run_id, project, stand, comparison, version) as progress:
+        return _execute(project, stand, deadlines, run_dir, run_id, clock, cancel, wait_for_copy,
+                        comparison, version, progress, started)
+
+
+def _execute(project, stand, deadlines, run_dir, run_id, clock, cancel, wait_for_copy,
+             comparison, version, progress, started):
     fixture_evidence = []
     if project.fixture_files:
         folder = run_dir / 'fixture-inputs'
@@ -620,19 +753,24 @@ def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, 
             fixture_evidence.append({**file_evidence(snapshot, root=run_dir, complete=True,
                 expected_sha256=sha256_bytes(item.content)), **item.public()})
     observe = Observations(run_dir / "observations.jsonl")
+    observe.progress = progress
     report = {"schema_version": 1, "tool": "harness77", "operation": "run", "mode": "full",
               "version": __version__, "run_id": run_id, "started_at": _now_iso(),
               "run_dir": str(run_dir), "deadlines": deadlines.effective(),
               "inputs": project.public(), "platform": stand.public(), "comparison": comparison,
+              "input_version": version,
               "platform_checked": False, "cancelled": False, "timeout_phase": None,
               "reason": None, "stages": [], "result_files": fixture_evidence}
     static = _build = platform = tests = visual = configuration_stage = configuration = None
     platform_result = None
     try:
         if project.uses_base_copy:
+            progress("configuration")
             configuration_stage, configuration = _configuration_stage(project, stand, run_dir)
             report["platform"]["base_usage"] = "copy-per-run"
+        progress("static")
         static = _static_stage(project, stand, configuration)
+        progress("build")
         build_stage, built = _build_stage(project, run_dir, stand)
         _build = build_stage
         unbuilt = ("no ERT was built" if built is None else
@@ -650,11 +788,13 @@ def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, 
             report["artifact"]["module_sha256"] = build_stage.details["module_sha256"]
             if configuration is not None:
                 report["configuration"] = configuration_stage.evidence[0]
+            progress("platform_check")
             platform, platform_result, backend = _platform_stage(
                 stand, built, run_id, run_dir, deadlines, clock, cancel, observe, project, configuration,
                 wait_for_copy=wait_for_copy)
             report["platform_checked"] = platform_result.get("platform_checked", False)
-            if stand.backend == "native" and report["platform_checked"]:
+            if stand.backend == "native" and (report["platform_checked"] or
+                                              (run_dir / "platform-result.json").is_file()):
                 report["platform_protocol"] = file_evidence(
                     run_dir / "platform-result.json", root=run_dir, complete=True)
             report["platform"].update(platform_result.get("platform_identity", {}))
@@ -663,14 +803,20 @@ def execute(project, stand, deadlines, *, output_root, run_id=None, clock=None, 
             report["result_files"] = [*fixture_evidence, *platform_result.get("result_files", [])]
             report["screenshots"] = platform_result.get("screenshots", [])
             report["shutdown"] = platform_result.get("shutdown")
+            progress("tests")
             tests = _judge_tests(project, platform_result, platform.status == PASSED, run_dir, run_id)
             report['result_files'] = [*report['result_files'], *tests.evidence]
             if project.visual is not None:
                 # Task 010: captures against approved baselines; a run never writes a baseline.
                 from .visual77 import visual_stage
+                progress("visual")
                 visual = visual_stage(project.visual, platform_result, run_dir, platform.status == PASSED)
+                if visual.status in (PASSED, FAILED):
+                    visual.details["inputs_sha256"] = _visual_digest(
+                        visual.details["checks"], platform_result.get("captures", []))
     finally:
         observe.close()
+    progress("report")
     stages = [s for s in (configuration_stage, static, _build, platform, tests, visual) if s is not None]
     status = _overall(stages)
     first_bad = next((s for s in stages if s.required and s.status in (FAILED, BLOCKED)), None)

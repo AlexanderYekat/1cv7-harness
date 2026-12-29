@@ -1,6 +1,6 @@
 """MCP server on stdio: the CLI operations as tools (task 014).
 
-Except for the in-process project-status, each tool is one CLI command.
+Except for the two in-process status queries, each tool is one CLI command.
 A CLI call runs ``python -m harness77 <command> ...`` in a
 child process with the tool's arguments mapped to the command's keys, so it returns
 exactly what the CLI prints: the exit code, stdout and stderr (parsed when the
@@ -21,7 +21,7 @@ import threading
 import time
 from uuid import UUID
 
-from . import __version__, project_status77
+from . import __version__, project_status77, run_status77
 from .progress77 import MCP_PROGRESS_ENV, SUITE_PROGRESS_SUFFIX, read_suite_progress
 from .report77 import SCHEMA_VERSION, sha256_bytes
 
@@ -41,6 +41,8 @@ harness77 — проверка разработки для 1С 7.7: статич
 компилятора, извлечение и сборка ERT с формой, полный цикл проверки настоящей 1С (run), \
 сравнение снимков формы. Начните с `project-status` без аргументов. Он показывает версии, \
 настроенные режимы и причины блокировки разрешённого проекта без запуска и проверки 1С. \
+Для продолжения по номеру вызовите `run-status` с единственным аргументом `run_id`. \
+Проверьте актуальность входов, факт запуска 1С, итог тестов и очистку. Повторного запуска нет. \
 Остальные инструменты — команды CLI `harness77 <команда>` с теми же \
 ключами. Ответ содержит код выхода и JSON операции. Код 0 означает успех, код 1 — дефект \
 кода или провал теста, код 2 — ошибка входа, инфраструктуры или неполная проверка (isError). Для `run` и `suite` \
@@ -300,7 +302,13 @@ TOOLS = (
           Arg("max_diff_pixels", "--max-diff-pixels", "integer", "Допустимое число отличающихся пикселей")],
          read_only=False),
 )
-TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
+# Keep the original tool sequence for callers iterating the CLI adapters.
+RUN_STATUS = Tool("run-status", "Состояние проверки по номеру", None,
+                  "Прочитать этап, версию входов и подтверждённые результаты run разрешённого проекта.",
+                  [Arg("run_id", None, "string", "Номер запуска без пути", required=True)],
+                  read_only=True, output_schema=run_status77.OUTPUT_SCHEMA)
+PUBLISHED_TOOLS = (TOOLS[0], RUN_STATUS, *TOOLS[1:])
+TOOLS_BY_NAME = {tool.name: tool for tool in PUBLISHED_TOOLS}
 
 
 def _parse(data):
@@ -492,10 +500,14 @@ class Call:
 
 class StatusCall(Call):
     def __init__(self, request_id, tool, params, protocol_version):
-        # Keep only the validation decision and the version negotiated at dispatch.
+        # Discard unrelated parameters, including progress tokens.
         super().__init__(request_id, tool, {}, None)
         self.protocol_version = protocol_version
-        self.valid_arguments = params.get("arguments", {}) == {} and params.keys() <= {"name", "arguments", "_meta"}
+        arguments = params.get("arguments", {})
+        keys = {"run_id"} if tool is RUN_STATUS else set()
+        self.valid_arguments = (isinstance(arguments, dict) and arguments.keys() == keys
+                                and params.keys() <= {"name", "arguments", "_meta"})
+        self.run_id = arguments.get("run_id") if self.valid_arguments else None
 
 
 class Server:
@@ -595,7 +607,7 @@ class Server:
         if method == "ping":
             return self._reply(request_id, {})
         if method == "tools/list":
-            return self._reply(request_id, {"tools": [tool.describe() for tool in TOOLS]})
+            return self._reply(request_id, {"tools": [tool.describe() for tool in PUBLISHED_TOOLS]})
         if method == "tools/call":
             return self._start(request_id, params)
         self._log(f"method not found: {method}")  # e.g. server/discover of a 2026-07-28 client
@@ -619,7 +631,7 @@ class Server:
         tool = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
         if tool is None:
             return self._error(request_id, -32602, f"Unknown tool: {name}")
-        if tool.name == "project-status":
+        if tool.command is None:
             return self._schedule(StatusCall(request_id, tool, params, self.protocol_version))
         # Explicit arguments do not bypass the live launcher's permission or pin.
         arguments = params.get("arguments")
@@ -655,11 +667,15 @@ class Server:
         if isinstance(call, StatusCall):
             # File access and profile validation must not stall the protocol reader.
             try:
-                status = project_status77.read_status(self.project_root, self.activation, call.protocol_version,
-                                                      valid_arguments=call.valid_arguments)
+                if call.tool is RUN_STATUS:
+                    status = run_status77.read_status(self.project_root, call.run_id, activation=self.activation)
+                else:
+                    status = project_status77.read_status(self.project_root, self.activation, call.protocol_version,
+                                                          valid_arguments=call.valid_arguments)
             except Exception:
-                status = project_status77.status_result(call.protocol_version, "status_unavailable")
-            result = {"structuredContent": status, "isError": status["status"] != "configured",
+                status = (run_status77.status_result("status_unavailable") if call.tool is RUN_STATUS else
+                          project_status77.status_result(call.protocol_version, "status_unavailable"))
+            result = {"structuredContent": status, "isError": status["code"] is not None,
                       "content": [{"type": "text", "text": json.dumps(status, ensure_ascii=False)}]}
         else:
             try:

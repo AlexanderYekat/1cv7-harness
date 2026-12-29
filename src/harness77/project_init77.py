@@ -1,5 +1,6 @@
 """Create a headless or application forms project without replacing existing paths."""
 import argparse
+from contextvars import ContextVar
 import ctypes
 import errno
 from importlib.resources import files
@@ -7,19 +8,24 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import tomllib
+from types import FunctionType
 
+from . import config77
 from .artifacts import _container, _destination, _input
 from .config77 import (FILE_FIXTURE_SCHEMA_VERSION, FIXTURE_RECIPE_FILE, JSON_FILE_SCHEMA_VERSION,
-                       fixture_parameters, json_inputs, load_project)
+                       fixture_parameters, json_inputs)
 from .deadlines77 import Deadlines
 from .ert_module import ErtError, decompress_module
 from .report77 import sha256_bytes
 
 PREFIX = '.harness77-project-'
-NAMES = ('project.toml', 'module.1s', 'template.ert', 'scenario.json', 'fixture.1s', 'reader.1s', 'steps.json', 'expected.json')
+# _write is also used outside project creation. Keep the stage, identities of
+# exclusive creations and parsed profile local to the current operation.
+_active_stage = ContextVar('project_stage', default=None)
 
 
 def _toml(value):
@@ -86,25 +92,122 @@ def _rename_new(source, destination):
         raise OSError(errno.ENOTSUP, 'atomic directory publication without replacement is unavailable')
 
 
+def _register_directory(created, path):
+    # mkdir gives us no handle. If the first snapshot fails, the name alone
+    # cannot identify the directory for cleanup, even if it reappears.
+    created[path] = None
+    created[path] = path.stat(follow_symlinks=False)
+    _check_entry(path, created, directory=True)
+
+
+def _register_file(created, path, stream):
+    # Only an open descriptor lets us retry for cleanup without adopting a
+    # different object that has since taken over the same name.
+    created[path] = None
+    try:
+        created[path] = os.fstat(stream.fileno())
+    except OSError:
+        try:
+            created[path] = os.fstat(stream.fileno())
+        except OSError:
+            pass  # Never remove an unconfirmed entry by name.
+        raise
+
+
 def _write(path, payload):
     with path.open('xb') as stream:
+        active = _active_stage.get()
+        if active is not None and path.parent == active[0]:
+            _register_file(active[1], path, stream)
         if stream.write(payload) != len(payload):
             raise OSError('Неполная запись файла проекта')
         stream.flush()
         os.fsync(stream.fileno())
 
 
-def _cleanup(stage, parent, names=NAMES):
-    # Delete only known files in our private sibling, never recursively delete
-    # a computed/user directory or a competing destination.
-    if stage.is_symlink() or stage.resolve().parent != parent.resolve() or not stage.name.startswith(PREFIX):
-        raise OSError('Не подтверждён временный каталог проекта: ' + str(stage))
-    for name in names:
-        (stage / name).unlink(missing_ok=True)
+def _check_entry(path, created, *, directory=False, stream=None):
+    original = created.get(path)
+    if original is None:
+        raise ErtError('Неизвестен идентификатор временного объекта: ' + str(path))
+    current = path.lstat() if stream is None else os.fstat(stream.fileno())
+    valid_type = (stat.S_ISDIR(current.st_mode) if directory else
+                  stat.S_ISREG(current.st_mode) and current.st_nlink == 1)
+    if (not valid_type or getattr(current, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not os.path.samestat(current, original)):
+        raise ErtError('Не подтверждён объект временного каталога проекта: ' + str(path))
+
+
+def _verify_stage(stage, created, payloads):
+    _check_entry(stage, created, directory=True)
+    for name, payload in payloads.items():
+        path = stage / name
+        _check_entry(path, created)
+        with path.open('rb') as stream:
+            # A replacement between lstat and open must not be read.
+            _check_entry(path, created, stream=stream)
+            _check_entry(path, created)
+            if stream.read() != payload:
+                raise ErtError('Перечитанные байты проекта отличаются: ' + name)
+    # Also check names and membership after reading the files.
+    _check_entry(stage, created, directory=True)
     config = stage / 'configuration'
-    if config.exists():
-        config.rmdir()
-    stage.rmdir()  # Any unexpected file is preserved and makes cleanup fail.
+    _check_entry(config, created, directory=True)
+    for name in payloads:
+        _check_entry(stage / name, created)
+    if set(stage.iterdir()) != created.keys() - {stage} or any(config.iterdir()):
+        raise ErtError('Изменился состав временного каталога проекта: ' + str(stage))
+
+
+def load_project(path):
+    """Validate the verified TOML snapshot without opening its name again."""
+    active = _active_stage.get()
+    if active is None:
+        return config77.load_project(path)
+    stage, _, profile = active
+    if path != stage / 'project.toml':
+        raise ErtError('Неверный путь подготовленного профиля: ' + str(path))
+
+    # Like project_status77._project, give the standard validator an already
+    # parsed (data, path) pair, without changing config77 in other callers.
+    validator = config77.load_project
+    namespace = {**validator.__globals__, '_load_toml': lambda snapshot: snapshot}
+    loader = FunctionType(validator.__code__, namespace, validator.__name__, validator.__defaults__, validator.__closure__)
+    return loader((profile, path))
+
+
+def _cleanup(stage, parent, created):
+    _check_entry(stage, created, directory=True)
+    if not stage.name.startswith(PREFIX) or stage.resolve().parent != parent.resolve():
+        raise OSError('Не подтверждён временный каталог проекта: ' + str(stage))
+    problems = []
+    for path in reversed(created):
+        try:
+            directory = path == stage or path == stage / 'configuration'
+            _check_entry(path, created, directory=directory)
+            if directory:
+                path.rmdir()
+            else:
+                path.unlink()
+        except FileNotFoundError:
+            continue
+        except (OSError, ErtError) as error:
+            problems.append(f'{path}: {error}')
+    if problems:
+        raise OSError(' | '.join(problems))
+
+
+def _project_limits(project_id, open_timeout_s, calculation_timeout_s, cancel_timeout_s,
+                    shutdown_timeout_s, total_timeout_s):
+    if not isinstance(project_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', project_id) or project_id.endswith('.'):
+        raise ValueError('id: нужны 1–64 ASCII-буквы/цифры, точка, дефис или подчёркивание; начало — буква/цифра')
+    reserved = {'CON', 'PRN', 'AUX', 'NUL', *('COM' + str(i) for i in range(1, 10)), *('LPT' + str(i) for i in range(1, 10))}
+    if project_id.split('.')[0].upper() in reserved:
+        raise ValueError('id: зарезервированное имя файла Windows')
+    deadlines = Deadlines.create(open_s=open_timeout_s, calculation_s=calculation_timeout_s,
+                                cancel_s=cancel_timeout_s, shutdown_s=shutdown_timeout_s, total_s=total_timeout_s)
+    limits = {name + '_timeout_s': deadlines.limit(name) for name in ('open', 'calculation', 'cancel', 'shutdown')}
+    limits['total_timeout_s'] = deadlines.total_s
+    return limits
 
 
 def initialize(*, directory, project_id, template, open_timeout_s, calculation_timeout_s,
@@ -121,15 +224,8 @@ def initialize(*, directory, project_id, template, open_timeout_s, calculation_t
         raise ValueError('--fixture-recipe требует --fixture-kind')
     if fixture_kind is not None and runtime != 'forms':
         raise ValueError('--fixture-kind допустим только с --runtime forms')
-    if not isinstance(project_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', project_id) or project_id.endswith('.'):
-        raise ValueError('id: нужны 1–64 ASCII-буквы/цифры, точка, дефис или подчёркивание; начало — буква/цифра')
-    reserved = {'CON', 'PRN', 'AUX', 'NUL', *('COM' + str(i) for i in range(1, 10)), *('LPT' + str(i) for i in range(1, 10))}
-    if project_id.split('.')[0].upper() in reserved:
-        raise ValueError('id: зарезервированное имя файла Windows')
-    deadlines = Deadlines.create(open_s=open_timeout_s, calculation_s=calculation_timeout_s,
-                                cancel_s=cancel_timeout_s, shutdown_s=shutdown_timeout_s, total_s=total_timeout_s)
-    limits = {name + '_timeout_s': deadlines.limit(name) for name in ('open', 'calculation', 'cancel', 'shutdown')}
-    limits['total_timeout_s'] = deadlines.total_s
+    limits = _project_limits(project_id, open_timeout_s, calculation_timeout_s, cancel_timeout_s,
+                             shutdown_timeout_s, total_timeout_s)
     original, raw = _input(template)
     inputs = [(original, raw)]
     compound, module, _ = _container(raw)
@@ -191,8 +287,21 @@ def initialize(*, directory, project_id, template, open_timeout_s, calculation_t
                 platform['parameters'][item.role + '_file'] = name
         if fixture_payloads:
             scenario_bytes = (json.dumps(platform, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        fixture_payloads['scenario.json'] = scenario_bytes
     else:
         source_bytes = files('harness77').joinpath('project_headless77.1s').read_bytes()
+    report = _create_project(destination, project_id, limits, inputs, source_bytes, platform,
+                             profile_version=profile_version, extra_files=fixture_payloads)
+    report['runtime'] = runtime
+    if recipe_evidence is not None:
+        report['fixture_recipe'] = recipe_evidence
+    return report
+
+
+def _create_project(destination, project_id, limits, inputs, source_bytes, platform, *,
+                    profile_version, extra_files, reread=None):
+    """First input is the template. Publish exactly the snapshots checked by the caller."""
+    original, raw = inputs[0]
     source_text = source_bytes.decode('utf-8')
     source_text.encode('cp1251', errors='strict')
     if not source_text.strip():
@@ -202,39 +311,49 @@ def initialize(*, directory, project_id, template, open_timeout_s, calculation_t
             '[configuration]\nmodules = "configuration"\n\n'
             '[platform]\n' + ''.join(key + ' = ' + _toml(value) + '\n' for key, value in platform.items()) + '\n'
             '[deadlines]\n' + ''.join(key + ' = ' + json.dumps(value, allow_nan=False) + '\n' for key, value in limits.items()))
-    tomllib.loads(text)
+    profile = tomllib.loads(text)
     payloads = {'project.toml': text.encode('utf-8'), 'module.1s': source_bytes, 'template.ert': raw}
-    payloads.update(fixture_payloads)
-    if runtime == 'forms':
-        payloads['scenario.json'] = scenario_bytes
+    payloads.update(extra_files)
     stage = Path(tempfile.mkdtemp(prefix=PREFIX, dir=destination.parent))
-    published = False
+    created = {}
     try:
-        (stage / 'configuration').mkdir()
-        for name, payload in payloads.items():
-            _write(stage / name, payload)
-        for name, payload in payloads.items():
-            if (stage / name).read_bytes() != payload:
-                raise ErtError('Перечитанные байты проекта отличаются: ' + name)
-        project = load_project(stage / 'project.toml')
+        _register_directory(created, stage)
+        config = stage / 'configuration'
+        config.mkdir()
+        _register_directory(created, config)
+        token = _active_stage.set((stage, created, profile))
+        try:
+            for name, payload in payloads.items():
+                _write(stage / name, payload)
+            _verify_stage(stage, created, payloads)
+            try:
+                project = load_project(stage / 'project.toml')
+            except (AttributeError, TypeError) as error:
+                raise ErtError(f'Ошибка проверки project.toml: {error}') from error
+        finally:
+            _active_stage.reset(token)
         if project.template != stage / 'template.ert' or project.source != stage / 'module.1s' or project.configuration != stage / 'configuration':
             raise ErtError('Неверные относительные пути проекта')
         for path, data in inputs:
-            if path.read_bytes() != data:
+            if (reread(path) if reread else path.read_bytes()) != data:
                 raise ErtError('Шаблон изменился или другой вход изменился во время создания проекта: ' + str(path))
+        _verify_stage(stage, created, payloads)
         _rename_new(stage, destination)
-        published = True
-    finally:
-        if not published:
-            _cleanup(stage, destination.parent, tuple(payloads))
+    except BaseException as error:
+        try:
+            _cleanup(stage, destination.parent, created)
+        except (OSError, ErtError) as failure:
+            message = f'{error}. Не удалось очистить временный каталог {stage}: {failure}'
+            if isinstance(error, OSError):
+                raise type(error)(message) from error
+            raise ErtError(message) from error
+        raise
     report = {'status': 'created', 'exit_code': 0, 'platform_checked': False, 'launch_performed': False,
-            'directory': str(destination), 'project': str(destination / 'project.toml'), 'runtime': runtime,
+            'directory': str(destination), 'project': str(destination / 'project.toml'),
             'inputs': [{'path': str(path), 'sha256': sha256_bytes(data), 'size_bytes': len(data)} for path, data in inputs],
             'files': {name: {'sha256': sha256_bytes(data), 'size_bytes': len(data)} for name, data in payloads.items()},
             'directories': ['configuration'], 'template': {'path': str(original), 'sha256': sha256_bytes(raw)},
             'reason': None}
-    if recipe_evidence is not None:
-        report['fixture_recipe'] = recipe_evidence
     return report
 
 

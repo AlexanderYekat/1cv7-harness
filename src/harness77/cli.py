@@ -17,7 +17,7 @@ def main(argv=None):
                                             "catalog", "form-extract", "form-menu", "print-form", "triage", "visual", "mcp", "md-extract", "md-read",
                                             "md-build", "md-plan", "suite", "history", "handoff", "readiness",
                                             "doctor", "stand-init", "tis-check", "tis-upgrade", "project-init", "fixture-render", "fixture-refresh",
-                                            "fixture-recover", "connect"))
+                                            "fixture-recover", "connect", "data-plan"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.command == "lint":
@@ -50,6 +50,8 @@ def main(argv=None):
         from .doctor77 import main as operation
     elif args.command == "stand-init":
         from .stand_init77 import main as operation
+    elif args.command == "data-plan":
+        from .data_plan77 import main as operation
     elif args.command in ("tis-check", "tis-upgrade"):
         from .tis77 import main as tis_main
         return tis_main(args.command, args.arguments)

@@ -24,7 +24,7 @@ from test_ert_dialog import DIALOG, make_ert
 
 # Fixtures next to this file: the package check runs the tests from a copy outside the repository.
 P2 = Path(__file__).resolve().parent / "fixtures" / "compiler_protocol77" / "p2.txt"
-CLI = [sys.executable, "-m", "harness77"]
+CLI = [sys.executable, "-B", "-X", "utf8", "-m", "harness77"]
 TIMEOUT_S = 120
 GOOD = "Процедура Проверка() Экспорт\n    Сообщить(42);\nКонецПроцедуры\n"
 
@@ -39,6 +39,12 @@ def simulation(directory):
     """A project and a simulation stand of the stage-4 fixtures: (project, stand)."""
     directory = Path(directory)
     return write_project(directory), write_sim_stand(directory, base_scenario())
+
+
+def cli_env():
+    # The child changes cwd. A relative PYTHONPATH=src could otherwise
+    # silently select an older installation for both the server and the CLI.
+    return dict(os.environ, PYTHONPATH=str(Path(mcp77.__file__).resolve().parents[1]))
 
 
 class Lines:
@@ -62,7 +68,7 @@ class Client:
     """The real server, ``python -m harness77 mcp``, in its own process."""
 
     def __init__(self, cwd):
-        self.process = subprocess.Popen([*CLI, "mcp"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen([*CLI, "mcp"], cwd=cwd, env=cli_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE)
         self.lines = Lines(self.process.stdout)
         self.stderr = []
@@ -105,7 +111,7 @@ class Client:
 
 
 def cli(argv, cwd):
-    result = subprocess.run([*CLI, *argv], cwd=cwd, capture_output=True, timeout=TIMEOUT_S)
+    result = subprocess.run([*CLI, *argv], cwd=cwd, env=cli_env(), capture_output=True, timeout=TIMEOUT_S)
     return result.returncode, mcp77._parse(result.stdout), mcp77._parse(result.stderr)
 
 
@@ -145,6 +151,7 @@ class ServerProcessTests(unittest.TestCase):
         self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}})
         self.assertEqual(result["serverInfo"]["version"], __version__)
         self.assertIn("project-status", result["instructions"])
+        self.assertIn("run-status", result["instructions"])
         self.assertNotIn(str(self.root.resolve()), result["instructions"])
         unknown = self.client.request("initialize", {"protocolVersion": "1999-01-01", "capabilities": {},
                                                      "clientInfo": {"name": "tests", "version": "1"}})
@@ -152,7 +159,7 @@ class ServerProcessTests(unittest.TestCase):
 
     def test_tools_list(self):
         tools = {tool["name"]: tool for tool in self.client.request("tools/list")["result"]["tools"]}
-        self.assertEqual(list(tools), ["project-status", "lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
+        self.assertEqual(list(tools), ["project-status", "run-status", "lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
                                        "md-extract", "md-plan", "md-build", "tis-check", "tis-upgrade",
                                        "run", "suite", "visual-compare"])
         status = tools.pop("project-status")
@@ -161,6 +168,16 @@ class ServerProcessTests(unittest.TestCase):
                                                  "additionalProperties": False})
         self.assertIn("modes", status["outputSchema"]["required"])
         self.assertNotIn("argv", status["outputSchema"]["properties"])
+        run_status = tools.pop("run-status")
+        self.assertTrue(run_status["annotations"]["readOnlyHint"])
+        self.assertFalse(run_status["annotations"]["destructiveHint"])
+        self.assertEqual(run_status["inputSchema"]["required"], ["run_id"])
+        self.assertEqual(list(run_status["inputSchema"]["properties"]), ["run_id"])
+        self.assertEqual(run_status["inputSchema"]["properties"]["run_id"]["type"], "string")
+        self.assertFalse(run_status["inputSchema"]["additionalProperties"])
+        self.assertEqual(run_status["outputSchema"], mcp77.run_status77.OUTPUT_SCHEMA)
+        self.assertFalse(run_status["outputSchema"]["additionalProperties"])
+        self.assertNotIn("argv", run_status["outputSchema"]["properties"])
         for tool in tools.values():
             self.assertFalse(tool["inputSchema"]["additionalProperties"])
             self.assertEqual(tool["outputSchema"], mcp77.OUTPUT_SCHEMA)
