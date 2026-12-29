@@ -25,6 +25,9 @@ from .print_forms77 import PrintForm, profile_forms
 
 codecs.lookup("utf-16-le")
 codecs.lookup("cp1251")
+# Python 3.15 defers loading TOML number parsing until the first numeric
+# value. Trigger it at server startup, before a read-only status request.
+tomllib.loads("schema_version = 1")
 
 
 BINDING_SETS = ({"lint"}, {"project", "stand"}, {"suite", "stand"}, {"project", "suite", "stand"})
