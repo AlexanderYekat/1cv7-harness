@@ -22,9 +22,12 @@
 
 ## Запуск без 1С (симуляция)
 
+Из корня репозитория или распакованного архива исходников с установленным
+пакетом выполните в PowerShell
+
 ```powershell
-harness77 run --project examples/full-cycle/project.toml ^
-              --stand examples/full-cycle/stand-simulation.toml ^
+harness77 run --project examples/full-cycle/project.toml `
+              --stand examples/full-cycle/stand-simulation.toml `
               --output-root .artifacts/runs
 ```
 
@@ -34,7 +37,8 @@ harness77 run --project examples/full-cycle/project.toml ^
 
 ## Нативный запуск (реальная 1С 7.7)
 
-Скопируйте `stand-native.toml.example` в локальный файл, выверите пути и хеши,
+Скопируйте `examples/full-cycle/stand-native.toml.example` из Git-репозитория
+в локальный файл, выверите пути и хеши,
 возьмите реальный шаблон-отчёт и запустите `harness77 run` с этим стендом.
 Успешный нативный прогон даёт `platform_checked=true`. Долгий прикладной отчёт
 на десятки минут задаётся увеличенными сроками проекта и реальными данными.

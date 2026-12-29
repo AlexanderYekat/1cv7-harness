@@ -2,7 +2,10 @@ include README.md
 include requirements-build.txt
 recursive-include tests *.py *.txt *.json
 recursive-include docs *.md *.json
+include docs/directions/formatting/*.1s
 recursive-include examples *.1s
+include examples/full-cycle/README.md examples/full-cycle/form.ert examples/full-cycle/project.toml
+include examples/full-cycle/scenario.json examples/full-cycle/stand-simulation.toml
 recursive-include examples/print-layout *.json *.toml *.mxl *.py *.md
 include examples/tis-marking/schema77.json
 include scripts/verify_package77.py
