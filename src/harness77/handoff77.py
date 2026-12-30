@@ -170,7 +170,11 @@ def summarize(suite_path, *, workspace=None, current_suite=None, current_stand=N
                       and sha256_file(junit) == junit_record.get("sha256") else None)
     except OSError:
         junit_link = None
-    return {"schema_version": 1, "tool": "harness77", "operation": "handoff",
+    from . import project_rules77
+    rules = {}
+    if (workspace / project_rules77.FILE).is_file():
+        rules["project_rules"] = project_rules77.inspect(workspace)
+    return {"schema_version": 1, "tool": "harness77", "operation": "handoff", **rules,
             "suite": {"id": suite["suite_id"], "name": suite["name"], "status": suite["status"],
                       "reason": suite.get("reason"), "complete": suite["complete"],
                       "cancelled": suite.get("cancelled"), "report": str(suite_path), "junit": junit_link},

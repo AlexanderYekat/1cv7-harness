@@ -4045,7 +4045,7 @@ def _read(folder, profile, stand):
         result["status"] = _activity(folder / "run.owner", saved.get("owner"))
         if final.is_file():  # The writer publishes before releasing the owner.
             return _read(folder, profile, stand)
-        return result
+        return result, None, None
 
     declared = mapping(mapping(saved.get("comparison")).get("stand"))
     if declared:
@@ -4093,11 +4093,16 @@ def _read(folder, profile, stand):
     unconfirmed = tests is None or not visual_confirmed
     verdict = None if unconfirmed and saved["status"] == PASSED else saved["status"]
     result.update(status="completed", stage="report", result=verdict, exit_code=saved["exit_code"], tests=tests)
-    return result
+    return result, saved, protocol
 
 
 def read_status(root, run_id, *, activation=None):
     """Read one Local or direct run. Never use any path supplied by the client."""
+    return read_run(root, run_id, activation=activation)[0]
+
+
+def read_run(root, run_id, *, activation=None):
+    """For local evaluators only. Return the exact evidence verified in the same snapshot."""
     failure = "config_invalid"
     try:
         with project._project_root(PurePath(root)) as directory:
@@ -4135,8 +4140,8 @@ def read_status(root, run_id, *, activation=None):
             inputs.confirm(directory)
             return result
     except ConnectionBlocked as error:
-        return status_result(error.code)
+        return status_result(error.code), None, None
     except _UnsafePath:
-        return status_result("unsafe_path")
+        return status_result("unsafe_path"), None, None
     except Exception:
-        return status_result(failure)
+        return status_result(failure), None, None

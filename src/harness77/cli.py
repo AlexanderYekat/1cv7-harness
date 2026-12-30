@@ -15,7 +15,8 @@ def main(argv=None):
     parser.add_argument("command", choices=("lint", "format-selection", "lsp", "references", "dependencies", "impact", "compiler-protocol", "extract", "build", "ert-diff",
                                             "run", "run-diff",
                                             "catalog", "form-extract", "form-menu", "print-form", "triage", "visual", "mcp", "md-extract", "md-read",
-                                            "md-build", "md-plan", "suite", "history", "handoff", "readiness",
+                                            "md-build", "md-plan", "suite", "history", "handoff", "project-rules",
+                                            "readiness",
                                             "doctor", "stand-init", "tis-check", "tis-upgrade", "project-init", "fixture-render", "fixture-refresh",
                                             "fixture-recover", "connect", "data-plan", "agent", "context"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -50,6 +51,8 @@ def main(argv=None):
         from .history77 import main as operation
     elif args.command == "handoff":
         from .handoff77 import main as operation
+    elif args.command == "project-rules":
+        from .project_rules77 import main as operation
     elif args.command == "readiness":
         from .readiness77 import main as operation
     elif args.command == "doctor":
