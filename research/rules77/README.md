@@ -1,5 +1,24 @@
 # Пробы правил анализа на настоящей 1С 7.7
 
+## Сравнение после Возврат (L7726)
+
+[Генератор](probe_return77.py) берёт [20 контрольных примеров](../../tests/fixtures/lint77/return_comparison.json).
+Для повтора нужны FIO.ERT, доступная компонента 1CPP, квалифицированный профиль headless
+и тестовая копия базы. Выберите новый выходной каталог. Запускайте проекты последовательно.
+
+```powershell
+python research/rules77/probe_return77.py --template C:/stand/FIO.ERT --output .local/return77
+harness77 run --project .local/return77/project.toml --stand C:/stand/stand.toml
+harness77 run --project .local/return77/fixed/project.toml --stand C:/stand/stand.toml
+harness77 run --project .local/return77/plain/project.toml --stand C:/stand/stand.toml
+```
+
+Первый запуск сверяет решения компилятора по всей матрице. Отдельные проекты
+`fixed`, `plain`, `grouped`, `english`, `english_grouped` и `methods` проверяют
+компиляцию самой ERT. Только `fixed` должен пройти с результатом 10. В остальных
+пяти ожидаются L7726 в `static` и ошибка компиляции. Сверяйте также очистку
+в каждом `run.json`. [Протокол №126](../../docs/tasks/acceptance-128-124-126.md#126-сравнение-после-возврат).
+
 ## Параметры внешней формы (L7720)
 
 Одна внешняя обработка передаёт другой `СписокЗначений` с запросом `ping`.

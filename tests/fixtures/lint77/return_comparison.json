@@ -1,0 +1,22 @@
+[
+  {"name": "plain", "body": "Возврат А = Б;", "compiles": false},
+  {"name": "fixed", "body": "Если А = Б Тогда\n        Возврат 1;\n    КонецЕсли;\n    Возврат 0;", "compiles": true},
+  {"name": "grouped", "body": "Возврат (А = Б);", "compiles": false},
+  {"name": "english", "body": "Return А = Б;", "compiles": false},
+  {"name": "english_grouped", "body": "Return (А = Б);", "compiles": false},
+  {"name": "condition", "body": "Если (А = Б) Тогда Возврат 1; Иначе Возврат 0; КонецЕсли;", "compiles": true},
+  {"name": "ternary", "body": "Возврат ?(А = Б, 1, 0);", "compiles": true},
+  {"name": "unequal", "body": "Возврат А <> Б;", "compiles": false},
+  {"name": "less", "body": "Возврат А < Б;", "compiles": false},
+  {"name": "methods", "body": "Возврат А.РазмерСписка() = Б.РазмерСписка();", "compiles": false},
+  {"name": "greater", "body": "Возврат А > Б;", "compiles": false},
+  {"name": "le", "body": "Возврат А <= Б;", "compiles": false},
+  {"name": "ge", "body": "Возврат А >= Б;", "compiles": false},
+  {"name": "double", "body": "Возврат ((А = Б));", "compiles": false},
+  {"name": "operands", "body": "Возврат (А) = (Б);", "compiles": false},
+  {"name": "ternary_grouped", "body": "Возврат ?((А = Б), 1, 0);", "compiles": true},
+  {"name": "argument", "body": "Возврат Строка(А = Б);", "compiles": false},
+  {"name": "nested", "body": "Возврат (А = Б) И (А > 0);", "compiles": false},
+  {"name": "negated", "body": "Возврат НЕ (А = Б);", "compiles": false},
+  {"name": "english_fixed", "body": "If А = Б Then Return 1; Else Return 0; EndIf;", "compiles": true}
+]

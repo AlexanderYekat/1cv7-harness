@@ -22,7 +22,7 @@ from .ert_module import (DIALOG_STREAM, CompoundFile, ErtError, decode_dialog, d
 from .moxcel77 import area_names, form_table, worksheets
 from .report77 import BLOCKED, FAILED, PASSED, exit_code
 
-VERSION = '0.13.0'
+VERSION = '0.14.0'
 LIMITATIONS = [
     'Частичный разбор языка; отсутствие диагностик не означает успешную компиляцию 1С.',
     'Имена встроенных функций и методов — из каталога платформы 7.70.027; неизвестные вызовы '
@@ -541,8 +541,35 @@ def _statement_head(parsed: Parsed, start: int) -> tuple[str | None, int]:
     return None, start
 
 
+def _check_return_comparison(parsed: Parsed, start: int, end: int):
+    """7.70.027 rejects a comparison as a value, even inside grouping parentheses.
+
+    Only the first argument of ?() is a condition. Skip it, including any
+    nested calls. Check both result expressions and any outer comparison.
+    """
+    tokens = parsed.tokens
+    i = start
+    while i + 1 < end:
+        token = tokens[i]
+        if token.text == '?' and tokens[i + 1].text == '(' and i + 1 in parsed.pairs:
+            close = parsed.pairs[i + 1]
+            i += 2
+            while i < close and tokens[i].text != ',':
+                i = parsed.pairs.get(i, i) + 1
+            i += 1
+            continue
+        if i > start and token.text in ('=', '<', '>'):
+            op = token.text
+            if op + tokens[i + 1].text in ('<>', '<=', '>='):
+                op += tokens[i + 1].text
+            parsed.report(token, 'L7726', f'Сравнение {op} нельзя вернуть как значение в 1С 7.7. '
+                          'Проверьте условие в Если и верните 1 или 0.')
+            return
+        i += 1
+
+
 def _check_statement_expressions(parsed: Parsed):
-    """L7718/L7719: check expression tails and adjacent recognizable statements."""
+    """L7718/L7719/L7726: expression tails, adjacent statements and return values."""
     tokens = parsed.tokens
     unclosed_strings = {(d.line, d.column) for d in parsed.diagnostics if d.rule == 'L7701'}
     kind, value_start = None, 0
@@ -565,6 +592,8 @@ def _check_statement_expressions(parsed: Parsed):
             parsed.report(tokens[at - 1], 'L7718', 'После знака = ожидается выражение.')
         elif at > value_start:
             check_tail(at)
+            if kind == 'return':
+                _check_return_comparison(parsed, value_start, at)
 
     while index < len(tokens):
         token = tokens[index]
@@ -586,6 +615,7 @@ def _check_statement_expressions(parsed: Parsed):
                           or prev.kind == 'id' and (prev.key not in KEYWORDS or member(index - 1)))
             complete = index == value_start if kind == 'call' else index > value_start and ends_value
             if complete and (opens or _statement_head(parsed, index)[0] is not None):
+                finish(index)
                 lines = prev.text.split('\n')
                 column = (prev.column if len(lines) == 1 else 1) + len(lines[-1])
                 separator = Token('punct', ';', prev.line + len(lines) - 1, column)
