@@ -57,5 +57,7 @@ class MethodHelpTests(unittest.TestCase):
         for args in (None, {}, {"name": []}, {"name": " "}, {"name": "Foo", "owner": None}):
             self.assertEqual(method_help77.read_help(None, None, args)["code"], "invalid_arguments")
         with tempfile.TemporaryDirectory() as directory:
-            report = method_help77.read_help(Path(directory), "config.json", {"name": "Compile"})
+            # Windows runners can supply TEMP through an 8.3 alias rejected before the marker check.
+            root = Path(directory).resolve()
+            report = method_help77.read_help(root, "config.json", {"name": "Compile"})
             self.assertEqual(report["code"], "disabled")
