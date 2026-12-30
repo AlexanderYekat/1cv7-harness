@@ -159,7 +159,8 @@ class ServerProcessTests(unittest.TestCase):
 
     def test_tools_list(self):
         tools = {tool["name"]: tool for tool in self.client.request("tools/list")["result"]["tools"]}
-        self.assertEqual(list(tools), ["project-status", "run-status", "context", "lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
+        self.assertEqual(list(tools), ["project-status", "run-status", "context", "method-help", "project-links", "find-example",
+                                       "lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
                                        "md-extract", "md-plan", "md-build", "tis-check", "tis-upgrade",
                                        "run", "suite", "visual-compare"])
         status = tools.pop("project-status")
@@ -182,6 +183,18 @@ class ServerProcessTests(unittest.TestCase):
         self.assertEqual(context["inputSchema"]["required"], ["query"])
         self.assertTrue(context["annotations"]["readOnlyHint"])
         self.assertEqual(context["outputSchema"], mcp77.context77.OUTPUT_SCHEMA)
+        method = tools.pop("method-help")
+        self.assertEqual(method["inputSchema"]["required"], ["name"])
+        self.assertTrue(method["annotations"]["readOnlyHint"])
+        self.assertEqual(method["outputSchema"], mcp77.method_help77.OUTPUT_SCHEMA)
+        links = tools.pop("project-links")
+        self.assertEqual(links["inputSchema"]["required"], ["owner"])
+        self.assertTrue(links["annotations"]["readOnlyHint"])
+        self.assertEqual(links["outputSchema"], mcp77.project_links77.OUTPUT_SCHEMA)
+        example = tools.pop("find-example")
+        self.assertEqual(example["inputSchema"]["required"], ["query"])
+        self.assertTrue(example["annotations"]["readOnlyHint"])
+        self.assertEqual(example["outputSchema"], mcp77.find_example77.OUTPUT_SCHEMA)
         for tool in tools.values():
             self.assertFalse(tool["inputSchema"]["additionalProperties"])
             self.assertEqual(tool["outputSchema"], mcp77.OUTPUT_SCHEMA)

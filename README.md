@@ -14,11 +14,13 @@
 правки модуля на отдельном стенде используйте [`accept-patch`](docs/tasks/168-accept-patch.md).
 [Пример проведения](docs/tasks/169-posting-fix.md) проверяет одну правку на двух документах.
 
-[Плагин для Codex](integrations/codex/README.md) подключает 17 инструментов через
+[Плагин для Codex](integrations/codex/README.md) подключает 20 инструментов через
 `@harness77`. В новом чате вызовите `project-status` без аргументов, чтобы узнать
 доступные режимы и причины блокировки без запуска 1С.
 В проекте с привязанным MD команда [`context`](docs/tasks/124-agent-context.md)
 находит по подписи колонки формулу, обработчик и реквизиты документа.
+[`method-help`, `project-links` и `find-example`](docs/tasks/129-131-project-search.md)
+показывают сигнатуру метода, связи объекта и пример из проверенного отчёта.
 Для работы с выделенной тестовой копией есть [`agent` на Windows](docs/tasks/128-agent-isolation.md).
 Команда `md-plan` показывает изменения метаданных, модулей и форм
 до сборки. Для [ТиС 9.2](examples/tis-marking/README.md) доступны проверка

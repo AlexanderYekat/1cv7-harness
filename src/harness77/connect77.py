@@ -102,7 +102,7 @@ def connection_bindings(root, home, lint, project, stand, suite):
 
 
 def connect(directory, *, version=__version__, wheel=None, external_python=None, sha256=None,
-            url=None, bundle=False, project=None, stand=None, suite=None, lint=None):
+            url=None, bundle=False, project=None, stand=None, suite=None, lint=None, sources=(), example_runs=()):
     root = Path(directory).resolve(strict=True)
     if not root.is_dir():
         raise ValueError('Project directory is required')
@@ -118,6 +118,14 @@ def connect(directory, *, version=__version__, wheel=None, external_python=None,
     bindings = connection_bindings(root, home, lint, project, stand, suite)
     config = {'schema_version': 1, 'version': version, 'bindings': bindings,
               'wheel_name': f'harness77-{version}-py3-none-any.whl'}
+    if sources:
+        from .project_sources77 import bind_sources
+        config['sources'] = bind_sources(root, Path(lint) if lint else None, list(map(Path, sources)))
+    if example_runs:
+        if not sources:
+            raise ValueError("--example-run требует разрешённый файл --source")
+        from .example_runs77 import capture
+        config['example_runs'] = capture(example_runs)
     wheel_path = None
     if wheel:
         wheel_path = Path(wheel).resolve(strict=True)
@@ -236,6 +244,10 @@ def main(argv=None):
     parser.add_argument('--bundle', action='store_true')
     parser.add_argument('--lint', type=Path, metavar='FILE',
                         help='Подключить статическую проверку файла. Относительный путь задаётся от --directory.')
+    parser.add_argument('--source', type=Path, dest='sources', action='append',
+                        help='Разрешить ERT или черновик 1S/BSL для поиска связей. Путь от --directory, можно повторять.')
+    parser.add_argument('--example-run', type=Path, dest='example_runs', action='append',
+                        help='Закрепить проверенный пример по каталогу успешного запуска 1С. Можно повторять.')
     for kind in ('project', 'stand', 'suite'):
         parser.add_argument('--' + kind, type=Path)
     parser.add_argument('--format', choices=('text', 'json'), default='text')

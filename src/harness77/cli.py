@@ -18,7 +18,8 @@ def main(argv=None):
                                             "md-build", "md-plan", "suite", "history", "handoff", "project-rules",
                                             "behavior-baseline", "accept-patch", "readiness",
                                             "doctor", "stand-init", "tis-check", "tis-upgrade", "project-init", "fixture-render", "fixture-refresh",
-                                            "fixture-recover", "connect", "data-plan", "agent", "context"))
+                                            "fixture-recover", "connect", "data-plan", "agent", "context", "method-help",
+                                            "project-links", "find-example"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.command == "lint":
@@ -29,6 +30,12 @@ def main(argv=None):
         from .agent77 import main as operation
     elif args.command == "context":
         from .context77 import main as operation
+    elif args.command == "method-help":
+        from .method_help77 import main as operation
+    elif args.command == "project-links":
+        from .project_links77 import main as operation
+    elif args.command == "find-example":
+        from .find_example77 import main as operation
     elif args.command == "lsp":
         from .lsp77 import main as operation
     elif args.command == "references":

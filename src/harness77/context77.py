@@ -44,9 +44,9 @@ def _size(value):
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
-def _page(report, offset, limit):
+def _page(report, offset, limit, *, sections=SECTIONS, error=result):
     """Offsets count facts, or Unicode characters for an explicitly requested routine."""
-    procedure = report["routine"]
+    procedure = report.get("routine")
     if procedure:
         text = procedure.pop("text")
         if offset >= len(text):
@@ -66,10 +66,10 @@ def _page(report, offset, limit):
         report["next_offset"] = offset + low if offset + low < len(text) else None
         return report
 
-    facts = [(k, v) for k in SECTIONS for v in report[k]]
+    facts = [(k, v) for k in sections for v in report[k]]
     if offset and offset >= len(facts):
-        return result("invalid_offset")
-    report.update({k: [] for k in SECTIONS})
+        return error("invalid_offset")
+    report.update({k: [] for k in sections})
     report["next_offset"] = max(len(facts), 1000)
     size = _size(report)
     for i in range(offset, len(facts)):
@@ -77,12 +77,12 @@ def _page(report, offset, limit):
         size += _size(value) + (2 if report[key] else 0)
         if size > limit:
             if i == offset:
-                return result("limit_too_small")
+                return error("limit_too_small")
             report["next_offset"] = i
             return report
         report[key].append(value)
     report["next_offset"] = None
-    return report
+    return report if _size(report) <= limit else error("limit_too_small")
 
 
 def _streams(container, metadata, owner, report):

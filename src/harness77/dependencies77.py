@@ -43,11 +43,16 @@ def _configuration(path):
     path, data = _input(path)
     metadata = Metadata(data, path)
     compound = CompoundFile(data)
-    forms, modules = {}, []
+    modules = []
     for entry, stream, (_, owner, kind) in md77._module_entries(compound, metadata):
         text = md77._module_bytes(compound, entry, stream).decode('cp1251')
         source = lint77.Source(str(path), stream, text, is_global=stream == md77.GLOBAL)
         modules.append((source, owner or ('ГлобальныйМодуль' if source.is_global else None)))
+    return metadata, modules, form_addresses(compound, metadata)
+
+
+def form_addresses(compound, metadata):
+    forms = {}
     for stream in lint77.cfb_paths(compound).values():
         if not stream.endswith('/' + DIALOG_STREAM):
             continue
@@ -58,7 +63,7 @@ def _configuration(path):
             if key in forms:
                 raise ErtError(f'Неоднозначное имя формы: {address}')
             forms[key] = address
-    return metadata, modules, forms
+    return forms
 
 
 def _component(args, shadowed):
@@ -75,6 +80,22 @@ def _component(args, shadowed):
         if suffix:
             return 'КаталогИБ() + ' + argument[4].text
     return None
+
+
+def dependency(call, args, shadowed, objects, forms):
+    """Classify an unshadowed call. An unknown target stays unresolved."""
+    if not args or not args[0] or call.key in shadowed:
+        return None, None
+    if call.key in ('загрузитьвнешнююкомпоненту', 'loadaddin'):
+        return 'component', _component(args, shadowed)
+    function = lint77.load_catalog().type_functions.get(call.key)
+    if function == 'СоздатьОбъект':
+        literal = _literal(args[0])
+        return 'object', objects.get(literal.casefold()) if literal and len(args) == 1 else None
+    if function in ('ОткрытьФорму', 'ОткрытьФормуМодально'):
+        literal = _literal(args[0])
+        return 'form', forms.get(_form_name(literal, args)) if literal else None
+    return None, None
 
 
 def _uses(parsed, owner, exports, global_names, objects, forms):
@@ -96,23 +117,22 @@ def _uses(parsed, owner, exports, global_names, objects, forms):
                                       and key not in ('загрузитьвнешнююкомпоненту', 'loadaddin')):
                     continue
                 args = lint77.split_arguments(tokens, index + 2, parsed.pairs[index + 1])
-                if not args or not args[0]:
+                kind, target = dependency(call, args, shadowed, objects, forms)
+                if not target:
                     continue
                 position = args[0][0]
-                if key in ('загрузитьвнешнююкомпоненту', 'loadaddin'):
-                    kind, target = 'component', _component(args, shadowed)
-                else:
-                    literal = _literal(args[0])
-                    if literal is None:
-                        continue
-                    if function == 'СоздатьОбъект':
-                        kind, target = 'object', objects.get(literal.casefold()) if len(args) == 1 else None
-                    else:
-                        kind, target = 'form', forms.get(_form_name(literal, args))
             if target:
                 yield {'kind': kind, 'target': target, 'owner': owner, 'path': source.path, 'module': source.module,
                        'procedure': routine.name if routine else None, 'line': position.line,
                        'column': position.column, 'call': call.text}
+
+
+def global_exports(global_module):
+    declarations = [symbol for _, symbol in global_module.declarations.values()
+                    if not symbol.forward] if global_module else []
+    counts = Counter(symbol.token.key for symbol in declarations)
+    return {s.token.key: 'ГлобальныйМодуль.' + s.name for s in declarations
+            if s.exported and counts[s.token.key] == 1}
 
 
 def dependencies(md, external=(), *, target=None, owner=None):
@@ -122,11 +142,7 @@ def dependencies(md, external=(), *, target=None, owner=None):
         raise ErtError('Неоднозначный глобальный модуль')
     global_module = globals_[0] if globals_ else None
     symbols = global_module.symbols if global_module else {}
-    declarations = [symbol for _, symbol in global_module.declarations.values()
-                    if not symbol.forward] if global_module else []
-    counts = Counter(symbol.token.key for symbol in declarations)
-    exports = {s.token.key: 'ГлобальныйМодуль.' + s.name for s in declarations
-               if s.exported and counts[s.token.key] == 1}
+    exports = global_exports(global_module)
     objects = {f'{cls}.{name}'.casefold(): f'{cls}.{name}'
                for cls, members in metadata.objects().items() for name in members.values()}
     modules = list(configuration)

@@ -1,6 +1,6 @@
 """MCP server on stdio: the CLI operations as tools (task 014).
 
-Except for project-bound read operations, each tool is one CLI command.
+Except for in-process read operations, each tool is one CLI command.
 A CLI call runs ``python -m harness77 <command> ...`` in a
 child process with the tool's arguments mapped to the command's keys, so it returns
 exactly what the CLI prints: the exit code, stdout and stderr (parsed when the
@@ -21,7 +21,7 @@ import threading
 import time
 from uuid import UUID
 
-from . import __version__, context77, project_status77, run_status77
+from . import __version__, context77, find_example77, method_help77, project_links77, project_status77, run_status77
 from .progress77 import MCP_PROGRESS_ENV, SUITE_PROGRESS_SUFFIX, read_suite_progress
 from .report77 import SCHEMA_VERSION, sha256_bytes
 
@@ -45,6 +45,9 @@ harness77 — проверка разработки для 1С 7.7: статич
 Проверьте актуальность входов, факт запуска 1С, итог тестов и очистку. Повторного запуска нет. \
 Для поиска по подписи на форме документа вызовите `context` с query на проекте с привязанным MD. \
 Для чтения процедуры повторите query с owner, routine и version из ответа. \
+Для справки 7.7 вызовите `method-help` с name и при необходимости owner. \
+Для поиска связей вызовите `project-links` с owner и md_version из context.version. \
+Для примера из проверенного отчёта вызовите `find-example` с query и version из project-links. \
 Остальные инструменты — команды CLI `harness77 <команда>` с теми же \
 ключами. Ответ содержит код выхода и JSON операции. Код 0 означает успех, код 1 — дефект \
 кода или провал теста, код 2 — ошибка входа, инфраструктуры или неполная проверка (isError). Для `run` и `suite` \
@@ -319,7 +322,35 @@ CONTEXT = Tool("context", "От подписи формы документа к 
                 Arg("offset", "--offset", "integer", "Значение next_offset из предыдущего ответа"),
                 Arg("limit", "--limit", "integer", "Байты JSON фактов от 1024 до 65536", default=context77.LIMIT)],
                read_only=True, output_schema=context77.OUTPUT_SCHEMA)
-PUBLISHED_TOOLS = (TOOLS[0], RUN_STATUS, CONTEXT, *TOOLS[1:])
+METHOD_HELP = Tool("method-help", "Справка по методу 1С 7.7", None,
+                   "Имя на русском или английском, владелец, число параметров и версия источника. "
+                   "Установка и загрузка компонент не проверяются.",
+                   [Arg("name", None, "string", "Точное имя метода или глобальной функции", required=True),
+                    Arg("owner", "--owner", "string", "Владелец из matches, например Справочник")],
+                   read_only=True, output_schema=method_help77.OUTPUT_SCHEMA)
+INDEX_ARGS = [
+    Arg("md_version", "--md-version", "string", "Версия MD из context.version"),
+    Arg("version", "--version", "string", "Версия всех исходников из ответа поиска"),
+    Arg("offset", "--offset", "integer", "Значение next_offset, требуется version"),
+    Arg("limit", "--limit", "integer", "Байты JSON от 1024 до 65536", default=context77.LIMIT),
+]
+PROJECT_LINKS = Tool("project-links", "Связи объекта конфигурации", None,
+                     "Чтение и присваивания, вызовы и неразрешённые имена в MD и разрешённых ERT и черновиках.",
+                     [Arg("owner", None, "string", "Класс.Имя, например Документ.ЧекККМ", required=True),
+                      *INDEX_ARGS], read_only=True, output_schema=project_links77.OUTPUT_SCHEMA)
+FIND_EXAMPLE = Tool("find-example", "Пример из соседнего отчёта", None,
+                    "Фрагменты и прямые зависимости из разрешённых отчётов с ранее проверенными MD и ERT. "
+                    "Прогон подтверждает отчёт в целом. Исполнение каждой строки неизвестно.",
+                    [Arg("query", None, "string", "Имена методов, процедур или реквизитов", required=True),
+                     Arg("owner", "--owner", "string", "Ограничить пример объектом Класс.Имя"),
+                     *INDEX_ARGS], read_only=True, output_schema=find_example77.OUTPUT_SCHEMA)
+READERS = {
+    CONTEXT: (context77.read_context, context77.result, "context_unavailable"),
+    METHOD_HELP: (method_help77.read_help, method_help77.result, "catalog_unavailable"),
+    PROJECT_LINKS: (project_links77.read_links, project_links77.result, "index_unavailable"),
+    FIND_EXAMPLE: (find_example77.read_examples, find_example77.result, "index_unavailable"),
+}
+PUBLISHED_TOOLS = (TOOLS[0], RUN_STATUS, *READERS, *TOOLS[1:])
 TOOLS_BY_NAME = {tool.name: tool for tool in PUBLISHED_TOOLS}
 
 
@@ -516,7 +547,7 @@ class StatusCall(Call):
         super().__init__(request_id, tool, {}, None)
         self.protocol_version = protocol_version
         arguments = params.get("arguments", {})
-        if tool is CONTEXT:
+        if tool in READERS:
             self.arguments = arguments if params.keys() <= {"name", "arguments", "_meta"} else None
             return
         keys = {"run_id"} if tool is RUN_STATUS else set()
@@ -711,15 +742,16 @@ class Server:
         if isinstance(call, StatusCall):
             # File access and profile validation must not stall the protocol reader.
             try:
-                if call.tool is CONTEXT:
-                    status = context77.read_context(self.project_root, self.activation, call.arguments)
+                if call.tool in READERS:
+                    read, failure, code = READERS[call.tool]
+                    status = read(self.project_root, self.activation, call.arguments)
                 elif call.tool is RUN_STATUS:
                     status = run_status77.read_status(self.project_root, call.run_id, activation=self.activation)
                 else:
                     status = project_status77.read_status(self.project_root, self.activation, call.protocol_version,
                                                           valid_arguments=call.valid_arguments)
             except Exception:
-                status = (context77.result("context_unavailable") if call.tool is CONTEXT else
+                status = (failure(code) if call.tool in READERS else
                           run_status77.status_result("status_unavailable") if call.tool is RUN_STATUS else
                           project_status77.status_result(call.protocol_version, "status_unavailable"))
             result = {"structuredContent": status, "isError": status["code"] is not None,
