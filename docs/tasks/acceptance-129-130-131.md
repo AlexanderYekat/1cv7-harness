@@ -4,6 +4,13 @@
 harness77 0.18.0 поверх `b80bb21`. [Как пользоваться](129-131-project-search.md)
 и [контракт операций](../contracts.md#справка-связи-и-примеры).
 
+Все три команды вошли в [327a71d](https://github.com/AlexanderYekat/1cv7-harness/commit/327a71d24ee419da25ebd7f6eed3ff520f748824).
+В [f4a3cfa](https://github.com/AlexanderYekat/1cv7-harness/commit/f4a3cfa234430b06feffd26ea404343010e637cb)
+тест отзыва маркера на Windows стал раскрывать короткое имя временного каталога.
+Проверки путей в продукте сохранены. На этом коммите [CI #64](https://github.com/AlexanderYekat/1cv7-harness/actions/runs/52828355321)
+успешно завершил все шесть заданий. Прошли Windows с Python 3.11, 3.13 и 3.15,
+Linux с Python 3.13, проверка сборки и установки пакета и итоговая проверка `ci`.
+
 ## 129. Справка
 
 Из отдельного процесса MCP и из CLI получены одинаковые результаты.
