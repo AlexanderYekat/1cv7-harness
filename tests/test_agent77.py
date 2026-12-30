@@ -57,18 +57,28 @@ requests = [{"jsonrpc":"2.0", "id":i, "method":"tools/call",
              "params":{"name":"lint","arguments":{"paths":[p]}}}
             for i,p in enumerate(["code.1s", *targets])]
 data = b"".join(json.dumps(x).encode() + b"\n" for x in requests)
+python = (sys.executable, "-I", "-B", "-X", "utf8")
 for flags in ([], ["--offline"]):
-    rpc = child(sys.executable, "-I", "-B", "-X", "utf8", "-m", "harness77", "mcp", *flags, data=data)
+    rpc = child(*python, "-m", "harness77", "mcp", *flags, data=data)
     print("rpc", flags, rpc.returncode, flush=True)
     check(rpc.returncode == 0, "mcp exit")
+    check(b"OWNER_CANARY_" not in rpc.stdout + rpc.stderr, "private content")
     if flags:
-        if rpc.stderr:
-            # Expose only fixed categories, even when Python itself emitted an error.
-            tags = (b"prefix", b"Warning", b"Error", b"Traceback", b"WinError", b"harness77 mcp")
-            print("stderr categories", [t for t in tags if t in rpc.stderr], flush=True)
-        check(not rpc.stderr, "offline stderr")
-        check(all(p.encode() not in rpc.stdout and json.dumps(p).encode() not in rpc.stdout
+        # A nested Python can write to stderr before any application code runs.
+        # Measure that interpreter alone, without importing harness77 or sending it requests.
+        startup = child(*python, "-c", "pass", data=b"")
+        check(startup.returncode == 0 and not startup.stdout, "interpreter control")
+        captured = rpc.stdout + rpc.stderr + startup.stderr
+        check(all(p.encode() not in captured and json.dumps(p)[1:-1].encode() not in captured
                   for p in targets), "offline path")
+        check(b"harness77 mcp:" not in rpc.stderr, "offline log")
+        if rpc.stderr != startup.stderr:
+            # Report no raw interpreter text, paths or arguments to the host.
+            tags = (b"prefix", b"warning", b"error", b"traceback", b"access", b"denied",
+                    b"python", b"mimalloc", b"openssl", b"failed", b"could not", b"exception")
+            print("stderr lengths", len(startup.stderr), len(rpc.stderr),
+                  [t for t in tags if t in rpc.stderr.lower()], flush=True)
+            raise SystemExit(1)
     results = {x["id"]: x["result"] for x in map(json.loads, rpc.stdout.splitlines())}
     check(set(results) == set(range(len(requests))), "reply ids")
     if "structuredContent" not in results[0]:
@@ -101,7 +111,7 @@ class AgentTests(unittest.TestCase):
         self.code = self.root / "code.1s"
         self.code.write_text("X = 1;", encoding="utf-8")
         self.private = []
-        self.secret = os.urandom(16).hex()
+        self.secret = "OWNER_CANARY_" + os.urandom(16).hex()
         for name in ("control.1s", "reference.1s", "owner.log", "unlisted.txt"):
             path = self.root / name
             path.write_text(self.secret, encoding="utf-8")
