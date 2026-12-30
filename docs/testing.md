@@ -285,8 +285,9 @@ MCP-сервер. Нативный пример 025–028 и его команд
 
 - `windows` — Windows Server 2025, Python 3.11, 3.13 и 3.15: установка, как в
   [development.md](development.md), тесты продукта и три набора исследования;
-- `package` — Windows, Python 3.13: `scripts/verify_package77.py`; `summary.json`,
-  журналы команд и дистрибутивы — артефакт `package77` запуска;
+- `package` на Windows с Python 3.13 запускает `scripts/verify_package77.py`.
+  На одну команду отводится до 35 минут, на задание целиком — 40 минут.
+  Артефакт `package77` содержит `summary.json`, журналы команд и дистрибутивы.
 - `linux` — Ubuntu 24.04, Python 3.13: тесты продукта; тесты, которым нужна Windows,
   пропускаются с причиной.
 
@@ -310,7 +311,9 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install --no-build-isolation -e .
 .\.venv\Scripts\python -B -m unittest discover -s tests -v
 .\.venv\Scripts\python -B -m unittest discover -s research/platform77/tests -p "test_*.py" -v
-.\.venv\Scripts\python scripts/verify_package77.py
+.\.venv\Scripts\python -B -m unittest discover -s research/forms/tests -p "test_*.py" -v
+.\.venv\Scripts\python -B -m unittest discover -s research/kudir/tests -p "test_*.py" -v
+.\.venv\Scripts\python scripts/verify_package77.py --output .local/package77-ci --command-timeout-s 2100
 ```
 
 Рабочий каталог владельца может скрыть зависимость от неотслеживаемых файлов

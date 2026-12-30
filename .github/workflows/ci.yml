@@ -72,7 +72,8 @@ jobs:
       - name: Build dependency
         run: python -m pip install -r requirements-build.txt
       - name: Verify sdist, wheel and installed package
-        run: python scripts/verify_package77.py --output "$RUNNER_TEMP/package77"
+        # Allow the full installed suite to finish and leave five minutes for setup and evidence.
+        run: python scripts/verify_package77.py --output "$RUNNER_TEMP/package77" --command-timeout-s 2100
       - name: Evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
