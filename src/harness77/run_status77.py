@@ -4101,6 +4101,26 @@ def read_status(root, run_id, *, activation=None):
     return read_run(root, run_id, activation=activation)[0]
 
 
+def read_review_run(root, run_id):
+    """Owner-only snapshot of the fixed layout created by accept-patch, without Local activation."""
+    with project._project_root(PurePath(root)) as directory:
+        _require(_valid_id(run_id))
+        inputs = type(directory).inputs = _Snapshot()
+        stand_file, profile_file = directory / "stand.toml", directory / "project.toml"
+        _require(stand_file.is_file())
+        snapshot = inputs.profile(stand_file)
+        load = project._bind(config77.load_stand, _load_toml=lambda parsed: parsed)
+        stand = load(snapshot)
+        inputs.protect(stand, snapshot[0]["stand"]["base"])
+        _require(stand.backend == "native" and stand.copy_path and not inputs.copy_overlaps())
+        _require(profile_file.is_file())
+        profile = project._project(inputs.profile(profile_file))
+        _require(profile.uses_base_copy and not profile.keep_copy)
+        result = _read(directory / "runs" / run_id, profile, stand)
+        inputs.confirm(directory)
+        return result
+
+
 def read_run(root, run_id, *, activation=None):
     """For local evaluators only. Return the exact evidence verified in the same snapshot."""
     failure = "config_invalid"
