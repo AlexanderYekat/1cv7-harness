@@ -758,7 +758,13 @@ class Server:
             env[MCP_PROGRESS_ENV] = str(suite_progress)
         self._log(f"{call.tool.name} {argv}")
         started = time.monotonic()
-        process = subprocess.Popen([*self.child, *argv], cwd=self.cwd, stdin=subprocess.DEVNULL,
+        # Inside an AppContainer the current directory is already pinned. Avoid
+        # reopening its parents and the NUL device. communicate() gives the
+        # child EOF on a private pipe, never the server's protocol stream.
+        isolated = project_status77._appcontainer_cwd(self.project_root)
+        cwd = str(self.project_root) if isolated else self.cwd
+        process = subprocess.Popen([*self.child, *argv], cwd=None if isolated else cwd,
+                                   stdin=subprocess.PIPE if isolated else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         signalled = False
@@ -832,7 +838,7 @@ class Server:
         duration = round(time.monotonic() - started, 3)
         exit_code = process.returncode
         self._log(f"{call.tool.name}: exit {exit_code} in {duration} s")
-        structured = {"tool": call.tool.name, "argv": argv, "cwd": self.cwd, "exit_code": exit_code,
+        structured = {"tool": call.tool.name, "argv": argv, "cwd": cwd, "exit_code": exit_code,
                       "stdout": _parse(stdout), "stderr": _parse(stderr), "duration_s": duration}
         if self.offline:
             report = structured["stdout"]

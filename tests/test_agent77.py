@@ -13,7 +13,7 @@ from harness77 import __version__, agent77, project_status77
 
 
 WORKER = r'''
-import ctypes, json, os, socket, subprocess, sys
+import ctypes, json, os, re, socket, subprocess, sys
 from pathlib import Path
 
 def check(ok):
@@ -64,6 +64,12 @@ for flags in ([], ["--offline"]):
         check(not rpc.stderr and all(p.encode() not in rpc.stdout for p in targets))
     results = {x["id"]: x["result"] for x in map(json.loads, rpc.stdout.splitlines())}
     check(len(results) == len(requests))
+    if "structuredContent" not in results[0]:
+        # Diagnose a system refusal without emitting any paths, arguments or logs.
+        message = results[0]["content"][0]["text"]
+        code = re.search(r"\[(WinError|Errno) (\d+)\]", message)
+        print("lint start failed", code.group(0) if code else "unavailable", flush=True)
+        raise SystemExit(1)
     check(results[0]["structuredContent"]["stdout"]["diagnostics"][0]["rule"] == "L7718")
     check(all(results[i]["isError"] for i in range(1,len(requests))))
 print("mcp", flush=True)
