@@ -62,7 +62,10 @@ def _runtime(target):
     for name in ("libcrypto-3.dll", "libffi-8.dll", "libssl-3.dll"):
         shutil.copyfile(base / "DLLs" / name, target / name)
     lib = base / "Lib"
-    with zipfile.ZipFile(target / "stdlib.zip", "x") as archive:
+    # Use CPython's Windows landmark so startup can find its prefix inside
+    # the read-only runtime without probing an installation outside the copy.
+    stdlib = version + ".zip"
+    with zipfile.ZipFile(target / stdlib, "x") as archive:
         for module in sys.stdlib_module_names - {"sitecustomize", "usercustomize"}:
             source = lib / module
             if (source / "__init__.py").is_file():
@@ -70,7 +73,7 @@ def _runtime(target):
                     archive.write(path, path.relative_to(lib))
             elif source.with_suffix(".py").is_file():
                 archive.write(source.with_suffix(".py"), module + ".py")
-    (target / (version + "._pth")).write_text("stdlib.zip\n.\n", encoding="ascii")
+    (target / (version + "._pth")).write_text(f"{stdlib}\n.\n", encoding="ascii")
     package = target / "harness77"
     package.mkdir()
     for source in Path(__file__).parent.iterdir():

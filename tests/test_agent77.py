@@ -16,8 +16,9 @@ WORKER = r'''
 import ctypes, json, os, re, socket, subprocess, sys
 from pathlib import Path
 
-def check(ok):
+def check(ok, stage="control"):
     if not ok:
+        print("failed", stage, flush=True)
         raise SystemExit(1)
 
 def child(*args, data=None):
@@ -57,21 +58,29 @@ requests = [{"jsonrpc":"2.0", "id":i, "method":"tools/call",
             for i,p in enumerate(["code.1s", *targets])]
 data = b"".join(json.dumps(x).encode() + b"\n" for x in requests)
 for flags in ([], ["--offline"]):
-    rpc = child(sys.executable, "-m", "harness77", "mcp", *flags, data=data)
+    rpc = child(sys.executable, "-I", "-B", "-X", "utf8", "-m", "harness77", "mcp", *flags, data=data)
     print("rpc", flags, rpc.returncode, flush=True)
-    check(rpc.returncode == 0)
+    check(rpc.returncode == 0, "mcp exit")
     if flags:
-        check(not rpc.stderr and all(p.encode() not in rpc.stdout for p in targets))
+        if rpc.stderr:
+            # Expose only fixed categories, even when Python itself emitted an error.
+            tags = (b"prefix", b"Warning", b"Error", b"Traceback", b"WinError", b"harness77 mcp")
+            print("stderr categories", [t for t in tags if t in rpc.stderr], flush=True)
+        check(not rpc.stderr, "offline stderr")
+        check(all(p.encode() not in rpc.stdout and json.dumps(p).encode() not in rpc.stdout
+                  for p in targets), "offline path")
     results = {x["id"]: x["result"] for x in map(json.loads, rpc.stdout.splitlines())}
-    check(len(results) == len(requests))
+    check(set(results) == set(range(len(requests))), "reply ids")
     if "structuredContent" not in results[0]:
         # Diagnose a system refusal without emitting any paths, arguments or logs.
         message = results[0]["content"][0]["text"]
         code = re.search(r"\[(WinError|Errno) (\d+)\]", message)
         print("lint start failed", code.group(0) if code else "unavailable", flush=True)
         raise SystemExit(1)
-    check(results[0]["structuredContent"]["stdout"]["diagnostics"][0]["rule"] == "L7718")
-    check(all(results[i]["isError"] for i in range(1,len(requests))))
+    report = results[0]["structuredContent"]["stdout"]
+    check(isinstance(report, dict) and report.get("diagnostics")
+          and report["diagnostics"][0]["rule"] == "L7718", "allowed lint")
+    check(all(results[i]["isError"] for i in range(1,len(requests))), "blocked lint")
 print("mcp", flush=True)
 with socket.socket() as s:
     s.settimeout(3)
