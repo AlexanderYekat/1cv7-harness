@@ -20,8 +20,11 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import basecopy77
@@ -31,6 +34,53 @@ from .report77 import file_evidence, sha256_file
 INFRA_REASONS = {"database_path_missing", "artifact_write_error", "shutdown_error",
                  "calculation_timeout", "open_timeout", "cancel_timeout", "shutdown_timeout",
                  "cancelled", "native_preflight", "native_launcher_error"}
+
+
+def _debugger_path(path):
+    # stage4_launcher77.preflight_copy and run_shutdown77.preflight check this
+    # directory. Keep room for CDB's nested files on legacy Windows.
+    name = str(path / "native")
+    return len(name) <= 140 and name.isascii() and not any(c in name for c in '"; \r\n\t')
+
+
+def debugger_workspace(stand, run_dir):
+    """Reserve the launcher's private directory *before* taking a base lease."""
+    launcher = Path(stand.extra.get("launcher", "")).name.lower()
+    if not stand.extra.get("runtime") and launcher not in ("form_launcher77.py", "stage4_launcher77.py"):
+        return None
+    if _debugger_path(run_dir):
+        return None
+    parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    if not _debugger_path(parent / "h77-xxxxxxxx"):
+        raise ValueError(f"{parent}: output must be ASCII without spaces or debugger separators (max 140)")
+    for folder in (stand.base, stand.copy_path, run_dir):
+        if folder and parent.is_relative_to(Path(folder).resolve()):
+            raise ValueError(f"{parent}: temporary output overlaps a database or the report")
+    return tempfile.TemporaryDirectory(prefix="h77-", dir=parent)
+
+
+def publish_workspace(work, run_dir):
+    """Copy only regular files and directories. Never follow a junction or replace a report."""
+    for item in work.iterdir():
+        target = run_dir / item.name
+        info = item.lstat()
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"unexpected native output: {item.name}")
+        if stat.S_ISDIR(info.st_mode):
+            target.mkdir()
+            publish_workspace(item, target)
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            with item.open("rb") as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+        else:
+            raise ValueError(f"unexpected native output: {item.name}")
+
+
+def path_refusal(stage):
+    return (stage.get("status") == "blocked" and stage.get("launch_performed") is False
+            and str(stage.get("reason")).startswith("native_output_path:")
+            and stage.get("platform_checked") is False and "base_copy" not in stage
+            and not any(k in stage for k in ("shutdown", "open", "linkage_ok", "run_id")))
 
 
 class NativeBackend:

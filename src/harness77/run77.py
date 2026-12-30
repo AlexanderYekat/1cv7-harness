@@ -450,6 +450,38 @@ def _wait_for_copy_lock(target, run_id, deadlines, cancel, clock, *, evidence=No
 
 def _platform_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, observe, project=None,
                     configuration=None, *, wait_for_copy=False):
+    from .native77 import debugger_workspace, publish_workspace
+
+    def launch(folder):
+        return _launch_stage(stand, built, run_id, folder, deadlines, clock, cancel, observe, project,
+                             configuration, wait_for_copy=wait_for_copy)
+
+    try:
+        workspace = debugger_workspace(stand, run_dir) if stand.backend == "native" else None
+    except (OSError, ValueError) as error:
+        reason = f"native_output_path: {run_dir / 'native'}: {error}"
+        stage = Stage("platform_check", required=True, scope=STAGE_SCOPES["platform_check"])
+        return (stage.finish(BLOCKED, reason=reason, platform_checked=False, launch_performed=False),
+                {"status": BLOCKED}, None)
+    if workspace is None:
+        return launch(run_dir)
+    stage = None
+    try:
+        with workspace as name:
+            work = Path(name)
+            stage, result, backend = launch(work)
+            publish_workspace(work, run_dir)
+    except (OSError, ValueError) as error:
+        if stage is None:
+            raise
+        stage.finish(BLOCKED, reason=f"native_output_error: {run_dir}: {error}", temporary_output=True)
+    else:
+        stage.details.update(temporary_output=True, temporary_output_removed=True)
+    return stage, result, backend
+
+
+def _launch_stage(stand, built, run_id, run_dir, deadlines, clock, cancel, observe, project=None,
+                  configuration=None, *, wait_for_copy=False):
     """With a changed configuration (task 021) 1C opens a copy of the base with the built 1Cv7.MD at
     the stand's copy_path; the copy is removed afterwards and the stand base is checked as it was."""
     stage = Stage("platform_check", required=True, scope=STAGE_SCOPES["platform_check"])

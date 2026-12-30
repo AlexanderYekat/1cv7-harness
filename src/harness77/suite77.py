@@ -17,6 +17,7 @@ from .config77 import (ConfigError, _load_toml, _resolve, load_project, load_sta
                        path_tag, resolve_deadlines, InputFileError)
 from .deadlines77 import DeadlineError
 from .history_inputs77 import revision
+from .native77 import path_refusal
 from .progress77 import publish_suite_scenario
 from .report77 import BLOCKED, FAILED, PASSED, SKIPPED, atomic_json, exit_code, file_evidence, publish_with_retry
 from . import run77
@@ -184,6 +185,8 @@ def _continuation_issue(report, stand):
     """Do not hand an unverified session or copy to the next scenario."""
     platform = next((s for s in report["stages"] if s["stage"] == "platform_check"), {})
     copy = platform.get("base_copy")
+    if stand.backend == "native" and path_refusal(platform) and not report.get("shutdown"):
+        return None
     # Leaving the copy queue without acquiring a lock never starts a native session.
     if (platform.get("status") == BLOCKED and copy is not None and set(copy) == {"wait"}
             and copy["wait"].get("acquired") is False):

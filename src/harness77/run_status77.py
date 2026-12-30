@@ -19,6 +19,7 @@ from .basecopy77 import LOG, LOG_ENTRIES
 from .deadlines77 import Deadlines, PHASES
 from .history77 import VERDICTS, hash_value, mapping, seconds
 from .metadata77 import STREAM as METADATA_STREAM
+from .native77 import path_refusal
 from .project_status77 import ConnectionBlocked, _UnsafePath, _object
 from .report77 import BLOCKED, FAILED, PASSED, SKIPPED, exit_code, sha256_bytes
 from .run77 import _configuration_digest, _configuration_rows, _visual_digest
@@ -3849,7 +3850,7 @@ def _platform(result, folder, report, platform, build, changed_modules, runtime)
         # no platform-result.json. It cannot negate an observed cancellation.
         _startup_facts(result, folder)
     copy = mapping(platform.get("base_copy"))
-    if (mapping(opening.get("registration_wait")).get("acquired") is False
+    if (path_refusal(platform) or mapping(opening.get("registration_wait")).get("acquired") is False
             or mapping(platform.get("metadata_check")).get("missing")
             or "copy_busy" in platform
             or mapping(copy.get("wait")).get("acquired") is False):
@@ -3879,7 +3880,8 @@ def _cleanup(result, report, platform, runtime):
     for key in ("cleanup_verified", "others_preserved", "forced_cleanup"):
         cleanup[key] = _boolean(shutdown, key)
     copy = mapping(platform.get("base_copy"))
-    no_copy = "copy_busy" in platform or (set(copy) == {"wait"} and mapping(copy["wait"]).get("acquired") is False)
+    no_copy = (path_refusal(platform) or "copy_busy" in platform
+               or (set(copy) == {"wait"} and mapping(copy["wait"]).get("acquired") is False))
     if result["backend"] == "native" and platform["status"] != SKIPPED and not no_copy:
         required.append(cleanup["cleanup_verified"])
         wait = mapping(mapping(platform.get("open")).get("registration_wait"))
