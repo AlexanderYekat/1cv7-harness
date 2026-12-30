@@ -16,7 +16,7 @@ def main(argv=None):
                                             "run", "run-diff",
                                             "catalog", "form-extract", "form-menu", "print-form", "triage", "visual", "mcp", "md-extract", "md-read",
                                             "md-build", "md-plan", "suite", "history", "handoff", "project-rules",
-                                            "readiness",
+                                            "behavior-baseline", "readiness",
                                             "doctor", "stand-init", "tis-check", "tis-upgrade", "project-init", "fixture-render", "fixture-refresh",
                                             "fixture-recover", "connect", "data-plan", "agent", "context"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -53,6 +53,8 @@ def main(argv=None):
         from .handoff77 import main as operation
     elif args.command == "project-rules":
         from .project_rules77 import main as operation
+    elif args.command == "behavior-baseline":
+        from .behavior_baseline77 import main as operation
     elif args.command == "readiness":
         from .readiness77 import main as operation
     elif args.command == "doctor":
