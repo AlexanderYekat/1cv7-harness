@@ -1,6 +1,6 @@
 """MCP server on stdio: the CLI operations as tools (task 014).
 
-Except for the two in-process status queries, each tool is one CLI command.
+Except for project-bound read operations, each tool is one CLI command.
 A CLI call runs ``python -m harness77 <command> ...`` in a
 child process with the tool's arguments mapped to the command's keys, so it returns
 exactly what the CLI prints: the exit code, stdout and stderr (parsed when the
@@ -21,7 +21,7 @@ import threading
 import time
 from uuid import UUID
 
-from . import __version__, project_status77, run_status77
+from . import __version__, context77, project_status77, run_status77
 from .progress77 import MCP_PROGRESS_ENV, SUITE_PROGRESS_SUFFIX, read_suite_progress
 from .report77 import SCHEMA_VERSION, sha256_bytes
 
@@ -43,6 +43,8 @@ harness77 — проверка разработки для 1С 7.7: статич
 настроенные режимы и причины блокировки разрешённого проекта без запуска и проверки 1С. \
 Для продолжения по номеру вызовите `run-status` с единственным аргументом `run_id`. \
 Проверьте актуальность входов, факт запуска 1С, итог тестов и очистку. Повторного запуска нет. \
+Для поиска по подписи на форме документа вызовите `context` с query на проекте с привязанным MD. \
+Для чтения процедуры повторите query с owner, routine и version из ответа. \
 Остальные инструменты — команды CLI `harness77 <команда>` с теми же \
 ключами. Ответ содержит код выхода и JSON операции. Код 0 означает успех, код 1 — дефект \
 кода или провал теста, код 2 — ошибка входа, инфраструктуры или неполная проверка (isError). Для `run` и `suite` \
@@ -307,7 +309,17 @@ RUN_STATUS = Tool("run-status", "Состояние проверки по ном
                   "Прочитать этап, версию входов и подтверждённые результаты run разрешённого проекта.",
                   [Arg("run_id", None, "string", "Номер запуска без пути", required=True)],
                   read_only=True, output_schema=run_status77.OUTPUT_SCHEMA)
-PUBLISHED_TOOLS = (TOOLS[0], RUN_STATUS, *TOOLS[1:])
+CONTEXT = Tool("context", "От подписи формы документа к коду и данным", None,
+               "Колонки, формулы, локальные вызовы и обращения к полям в MD из bindings.lint. "
+               "Только статические факты. Для продолжения нужны тот же запрос и версия MD.",
+               [Arg("query", "--query", "string", "Точная подпись или имя", required=True),
+                Arg("owner", "--owner", "string", "Документ.Имя"),
+                Arg("version", "--version", "string", "Версия снимка из первого ответа"),
+                Arg("routine", "--routine", "string", "Имя процедуры или функции в форме указанного владельца"),
+                Arg("offset", "--offset", "integer", "Значение next_offset из предыдущего ответа"),
+                Arg("limit", "--limit", "integer", "Байты JSON фактов от 1024 до 65536", default=context77.LIMIT)],
+               read_only=True, output_schema=context77.OUTPUT_SCHEMA)
+PUBLISHED_TOOLS = (TOOLS[0], RUN_STATUS, CONTEXT, *TOOLS[1:])
 TOOLS_BY_NAME = {tool.name: tool for tool in PUBLISHED_TOOLS}
 
 
@@ -504,6 +516,9 @@ class StatusCall(Call):
         super().__init__(request_id, tool, {}, None)
         self.protocol_version = protocol_version
         arguments = params.get("arguments", {})
+        if tool is CONTEXT:
+            self.arguments = arguments if params.keys() <= {"name", "arguments", "_meta"} else None
+            return
         keys = {"run_id"} if tool is RUN_STATUS else set()
         self.valid_arguments = (isinstance(arguments, dict) and arguments.keys() == keys
                                 and params.keys() <= {"name", "arguments", "_meta"})
@@ -511,8 +526,19 @@ class StatusCall(Call):
 
 
 class Server:
-    def __init__(self, reader, writer, *, child=CHILD, cwd=None, progress_interval=PROGRESS_INTERVAL_S, log=None):
+    def __init__(self, reader, writer, *, child=CHILD, cwd=None, progress_interval=PROGRESS_INTERVAL_S, log=None,
+                 offline=False):
         self.reader, self.writer = reader, writer
+        self.offline = offline
+        self.tools = ({t.name: t for t in PUBLISHED_TOOLS if t.name in {"lint", "project-status", "context"}}
+                      if offline else TOOLS_BY_NAME)
+        if offline:
+            keys = ("tool", "exit_code", "stdout")
+            schema = {"type": "object", "additionalProperties": False, "required": list(keys),
+                      "properties": {k: OUTPUT_SCHEMA["properties"][k] for k in keys}}
+            self.tools["lint"] = Tool("lint", "Модули тестового проекта", ("lint", "--format=json"),
+                                      "Проверка файлов по относительным путям в копии.",
+                                      [self.tools["lint"].args[0]], read_only=True, output_schema=schema)
         self.child = list(child)
         self.project_root = Path(cwd or os.getcwd()).absolute()
         self.protocol_version = PROTOCOL_VERSIONS[0]
@@ -546,6 +572,8 @@ class Server:
         return 0
 
     def _log(self, text):
+        if self.offline:
+            return
         try:
             print(f"harness77 mcp: {text}", file=self.log, flush=True)
         except (OSError, ValueError):
@@ -603,11 +631,11 @@ class Server:
             return self._reply(request_id, {
                 "protocolVersion": self.protocol_version, "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "harness77", "title": "harness77 — 1С 7.7", "version": __version__},
-                "instructions": INSTRUCTIONS})
+                "instructions": "Только файловые проверки в тестовой копии." if self.offline else INSTRUCTIONS})
         if method == "ping":
             return self._reply(request_id, {})
         if method == "tools/list":
-            return self._reply(request_id, {"tools": [tool.describe() for tool in PUBLISHED_TOOLS]})
+            return self._reply(request_id, {"tools": [tool.describe() for tool in self.tools.values()]})
         if method == "tools/call":
             return self._start(request_id, params)
         self._log(f"method not found: {method}")  # e.g. server/discover of a 2026-07-28 client
@@ -628,11 +656,27 @@ class Server:
 
     def _start(self, request_id, params):
         name = params.get("name")
-        tool = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
+        tool = self.tools.get(name) if isinstance(name, str) else None
         if tool is None:
-            return self._error(request_id, -32602, f"Unknown tool: {name}")
+            return self._error(request_id, -32602, "Unknown tool" if self.offline else f"Unknown tool: {name}")
         if tool.command is None:
             return self._schedule(StatusCall(request_id, tool, params, self.protocol_version))
+        if self.offline:
+            # No owner paths, side inputs, progress tokens or debug logs.
+            arguments = params.get("arguments")
+            try:
+                if not isinstance(arguments, dict) or arguments.keys() != {"paths"}:
+                    raise ValueError
+                tool.argv(arguments)
+                with project_status77._project_root(self.project_root) as root:
+                    for name in arguments["paths"]:
+                        path = Path(name)
+                        if (path.anchor or ".." in path.parts or path.suffix.lower() not in
+                                {".1s", ".bsl", ".txt", ".ert", ".md"} or not (root / path).is_file()):
+                            raise ValueError
+            except Exception:
+                return self._reply(request_id, _tool_error("Требуются файлы тестового проекта"))
+            return self._schedule(Call(request_id, tool, arguments, None))
         # Explicit arguments do not bypass the live launcher's permission or pin.
         arguments = params.get("arguments")
         if arguments is None:
@@ -667,13 +711,16 @@ class Server:
         if isinstance(call, StatusCall):
             # File access and profile validation must not stall the protocol reader.
             try:
-                if call.tool is RUN_STATUS:
+                if call.tool is CONTEXT:
+                    status = context77.read_context(self.project_root, self.activation, call.arguments)
+                elif call.tool is RUN_STATUS:
                     status = run_status77.read_status(self.project_root, call.run_id, activation=self.activation)
                 else:
                     status = project_status77.read_status(self.project_root, self.activation, call.protocol_version,
                                                           valid_arguments=call.valid_arguments)
             except Exception:
-                status = (run_status77.status_result("status_unavailable") if call.tool is RUN_STATUS else
+                status = (context77.result("context_unavailable") if call.tool is CONTEXT else
+                          run_status77.status_result("status_unavailable") if call.tool is RUN_STATUS else
                           project_status77.status_result(call.protocol_version, "status_unavailable"))
             result = {"structuredContent": status, "isError": status["code"] is not None,
                       "content": [{"type": "text", "text": json.dumps(status, ensure_ascii=False)}]}
@@ -681,7 +728,7 @@ class Server:
             try:
                 result = self._execute(call)
             except Exception as error:  # A request is never left without an answer.
-                result = _tool_error(f"{type(error).__name__}: {error}")
+                result = _tool_error("Операция недоступна" if self.offline else f"{type(error).__name__}: {error}")
         try:
             if not call.withdrawn.is_set():
                 self._reply(call.id, result)
@@ -787,6 +834,14 @@ class Server:
         self._log(f"{call.tool.name}: exit {exit_code} in {duration} s")
         structured = {"tool": call.tool.name, "argv": argv, "cwd": self.cwd, "exit_code": exit_code,
                       "stdout": _parse(stdout), "stderr": _parse(stderr), "duration_s": duration}
+        if self.offline:
+            report = structured["stdout"]
+            if not isinstance(report, dict) or "diagnostics" not in report:
+                return _tool_error("Модуль недоступен")
+            diagnostics = [{key: row[key] for key in ("rule", "line", "column", "severity", "message")}
+                           for row in report["diagnostics"]]
+            structured = {"tool": "lint", "exit_code": exit_code,
+                          "stdout": {"status": report["status"], "diagnostics": diagnostics}}
         content = [{"type": "text", "text": json.dumps(structured, ensure_ascii=False)}]
         is_error = exit_code not in (0, 1)
         if call.tool.name in SUMMARY_CHECKS and not is_error:
@@ -829,7 +884,8 @@ class Server:
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness77 mcp", allow_abbrev=False,
                                      description="MCP-сервер на stdio: операции harness77 как инструменты")
-    parser.parse_args(argv)
+    parser.add_argument("--offline", action="store_true", help="Ограничить набор инструментов тестовой копии")
+    args = parser.parse_args(argv)
     reader, writer = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr  # A stray print must never reach the protocol channel.
-    return Server(reader, writer).serve()
+    return Server(reader, writer, offline=args.offline).serve()

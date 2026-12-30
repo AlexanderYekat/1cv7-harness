@@ -159,7 +159,7 @@ class ServerProcessTests(unittest.TestCase):
 
     def test_tools_list(self):
         tools = {tool["name"]: tool for tool in self.client.request("tools/list")["result"]["tools"]}
-        self.assertEqual(list(tools), ["project-status", "run-status", "lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
+        self.assertEqual(list(tools), ["project-status", "run-status", "context", "lint", "compiler-protocol", "triage", "extract", "form-extract", "build",
                                        "md-extract", "md-plan", "md-build", "tis-check", "tis-upgrade",
                                        "run", "suite", "visual-compare"])
         status = tools.pop("project-status")
@@ -178,6 +178,10 @@ class ServerProcessTests(unittest.TestCase):
         self.assertEqual(run_status["outputSchema"], mcp77.run_status77.OUTPUT_SCHEMA)
         self.assertFalse(run_status["outputSchema"]["additionalProperties"])
         self.assertNotIn("argv", run_status["outputSchema"]["properties"])
+        context = tools.pop("context")
+        self.assertEqual(context["inputSchema"]["required"], ["query"])
+        self.assertTrue(context["annotations"]["readOnlyHint"])
+        self.assertEqual(context["outputSchema"], mcp77.context77.OUTPUT_SCHEMA)
         for tool in tools.values():
             self.assertFalse(tool["inputSchema"]["additionalProperties"])
             self.assertEqual(tool["outputSchema"], mcp77.OUTPUT_SCHEMA)

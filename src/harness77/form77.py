@@ -191,6 +191,11 @@ def _structure(text):
     tree = parse_dialog(text)
     if serialize_dialog(tree) != text:
         raise ErtError("Диалог записан не в разметке 1С 7.7: обратное преобразование было бы с потерями")
+    return _read_structure(tree)
+
+
+def _read_structure(tree):
+    """Read structural fields without serializing the dialog."""
     if not tree or tree[0] != "Dialogs":
         raise ErtError('Неизвестная структура диалога: нет заголовка "Dialogs"')
     frames = [s for s in tree[1:] if isinstance(s, list) and s[:1] == ["Frame"]]

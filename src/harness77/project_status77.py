@@ -356,7 +356,17 @@ class _InputPath(type(PurePath())):
 def _project_root(root):
     if not root.is_absolute() or root.anchor.startswith(("\\\\", "//")) or ".." in root.parts:
         raise _UnsafePath
-    with _directory(None, root.parts) as descriptor:
+    components = root.parts
+    if os.name == "nt" and root == type(root)(os.getcwd()):
+        # In the disposable AppContainer we can open the supplied working
+        # directory but cannot enumerate or read its parents. The owner created
+        # this directory, and the kernel pins it as the current directory.
+        in_container = W.DWORD()
+        length = W.DWORD()
+        if (C.windll.advapi32.GetTokenInformation(W.HANDLE(-4), 29, C.byref(in_container),
+                                                  4, C.byref(length)) and in_container.value):
+            components = (str(root) + "\\",)
+    with _directory(None, components) as descriptor:
         class Input(_InputPath):
             root_parts = root.parts
             root_fd = descriptor

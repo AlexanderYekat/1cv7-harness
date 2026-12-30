@@ -17,11 +17,15 @@ def main(argv=None):
                                             "catalog", "form-extract", "form-menu", "print-form", "triage", "visual", "mcp", "md-extract", "md-read",
                                             "md-build", "md-plan", "suite", "history", "handoff", "readiness",
                                             "doctor", "stand-init", "tis-check", "tis-upgrade", "project-init", "fixture-render", "fixture-refresh",
-                                            "fixture-recover", "connect", "data-plan"))
+                                            "fixture-recover", "connect", "data-plan", "agent", "context"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     if args.command == "lint":
         from .lint77 import main as operation
+    elif args.command == "agent":
+        from .agent77 import main as operation
+    elif args.command == "context":
+        from .context77 import main as operation
     elif args.command == "lsp":
         from .lsp77 import main as operation
     elif args.command == "references":
